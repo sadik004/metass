@@ -73,6 +73,10 @@ from cortexa.session.chapter12_offer_copy_cro_auditor import (
     Chapter12OfferCopyCroAuditor,
     Chapter12OfferCopyCroInput,
 )
+from cortexa.session.chapter13_automation_velocity_guardrail_auditor import (
+    Chapter13AutomationVelocityAuditor,
+    Chapter13AutomationVelocityInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -163,6 +167,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "security_recovery_telemetry": {"type": "object"},
                 "mobile_checkout_utm_speed_telemetry": {"type": "object"},
                 "offer_copy_cro_telemetry": {"type": "object"},
+                "automation_velocity_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -332,7 +337,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..12})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..13})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -593,6 +598,14 @@ class MetaHospitalMcpRouter:
                 Chapter12OfferCopyCroInput.model_validate(ch12_payload)
             )
 
+        ch13_report = None
+        raw_ch13 = args.get("automation_velocity_telemetry")
+        if isinstance(raw_ch13, Mapping):
+            ch13_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch13)}
+            ch13_report = Chapter13AutomationVelocityAuditor().run_audit(
+                Chapter13AutomationVelocityInput.model_validate(ch13_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -834,6 +847,36 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch13_report is not None and (not ch13_report.overall_passed or ch13_report.scaling_blocked):
+            _ch13_block_keywords = (
+                "SCALING_CONTINUOUS_INFINITE_LOOP_RISK",
+                "SCALING_MISSING_MAX_BUDGET_CAP",
+                "VELOCITY_BREAKER_SITE_DOWN_TRIGGERED",
+                "VELOCITY_BREAKER_BUDGET_TYPO_TRIGGERED",
+                "STOP_LOSS_TOO_TIGHT_ATTRIBUTION_LAG_RISK",
+                "MONITORING_RULE_CONFLICT_DETECTED",
+            )
+            if ch13_report.scaling_blocked and not ch13_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH13_AUTOMATION_VELOCITY: Scaling blocked by active automation/velocity guardrail"
+                )
+            for idx, item in enumerate(ch13_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch13_report.scaling_blocked or any(k in upper_item for k in _ch13_block_keywords):
+                    extra_blockers.append(f"CH13_AUTOMATION_VELOCITY: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH13_T{idx:02d}_AUTOMATION_VELOCITY",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch13 Automation/Velocity Guardrail Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "AUTOMATION_VELOCITY_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -945,6 +988,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 12 Offer, Copywriting & CRO Audit failed: {len(ch12_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch12_report.warnings)
+        if ch13_report is not None:
+            out["chapter13_automation_velocity_audit"] = ch13_report.model_dump(mode="json")
+            if not ch13_report.overall_passed:
+                warnings.append(
+                    f"Chapter 13 Automation & Velocity Guardrail Audit failed: {len(ch13_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch13_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
