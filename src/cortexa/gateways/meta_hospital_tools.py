@@ -105,6 +105,10 @@ from cortexa.session.chapter20_creative_ops_whitelisting_safety_auditor import (
     Chapter20CreativeOpsWhitelistingSafetyAuditor,
     Chapter20CreativeOpsWhitelistingSafetyInput,
 )
+from cortexa.session.chapter21_governance_cfs_privacy_billing_auditor import (
+    Chapter21GovernanceCfsPrivacyBillingAuditor,
+    Chapter21GovernanceCfsPrivacyBillingInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -203,6 +207,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "catalog_dpa_telemetry": {"type": "object"},
                 "unit_economics_cod_incrementality_telemetry": {"type": "object"},
                 "creative_ops_whitelisting_safety_telemetry": {"type": "object"},
+                "governance_cfs_privacy_billing_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -372,7 +377,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..20})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..21})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -695,6 +700,14 @@ class MetaHospitalMcpRouter:
             ch20_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch20)}
             ch20_report = Chapter20CreativeOpsWhitelistingSafetyAuditor().run_audit(
                 Chapter20CreativeOpsWhitelistingSafetyInput.model_validate(ch20_payload)
+            )
+
+        ch21_report = None
+        raw_ch21 = args.get("governance_cfs_privacy_billing_telemetry")
+        if isinstance(raw_ch21, Mapping):
+            ch21_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch21)}
+            ch21_report = Chapter21GovernanceCfsPrivacyBillingAuditor().run_audit(
+                Chapter21GovernanceCfsPrivacyBillingInput.model_validate(ch21_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1287,6 +1300,49 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch21_report is not None and (not ch21_report.overall_passed or ch21_report.scaling_blocked):
+            _ch21_block_keywords = (
+                "CH21_CFS_PAGE_BANNED",
+                "CH21_CFS_DELIVERY_PENALTY",
+                "CH21_CFS_BELOW_2_5_ACTION_REQUIRED",
+                "CH21_CFS_RECOVERY_PROTOCOL_INCOMPLETE",
+                "CH21_GDPR_CONSENT_LEAK_ON_DENIED",
+                "CH21_GDPR_CMP_OR_GTM_MISSING",
+                "CH21_GDPR_CONSENT_SIGNALS_NOT_ENFORCED",
+                "CH21_CCPA_LDU_MISSING_ON_OPTOUT",
+                "CH21_LDU_OVER_APPLIED_NON_REGULATED",
+                "CH21_SPECIAL_AD_CATEGORY_MISSING",
+                "CH21_SPECIAL_AD_STANDARD_LOOKALIKE_USED",
+                "CH21_SPECIAL_AD_DEMOGRAPHIC_UNLOCKED",
+                "CH21_SPECIAL_AD_RADIUS_TOO_SMALL",
+                "CH21_BM_NOT_CLIENT_OWNED",
+                "CH21_ASSETS_NOT_IN_CLIENT_BM",
+                "CH21_PAYMENT_FAILED_ACTIVE_DISRUPTION",
+                "CH21_BACKUP_PAYMENT_METHOD_MISSING",
+                "CH21_TIMEZONE_MISMATCH",
+                "CH21_CURRENCY_MISMATCH",
+            )
+            if ch21_report.scaling_blocked and not ch21_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH21_GOVERNANCE_CFS_PRIVACY_BILLING: Scaling blocked by governance, CFS, privacy/LDU, Special Ad or billing guardrail"
+                )
+            for idx, item in enumerate(ch21_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch21_report.scaling_blocked or any(k in upper_item for k in _ch21_block_keywords):
+                    extra_blockers.append(f"CH21_GOVERNANCE_CFS_PRIVACY_BILLING: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH21_T{idx:02d}_GOVERNANCE_CFS_PRIVACY_BILLING",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch21 Governance / CFS / Privacy / Billing Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "GOVERNANCE_CFS_PRIVACY_BILLING_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1454,6 +1510,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 20 Creative Ops, Whitelisting & Brand Safety Audit failed: {len(ch20_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch20_report.warnings)
+        if ch21_report is not None:
+            out["chapter21_governance_cfs_privacy_billing_audit"] = ch21_report.model_dump(mode="json")
+            if not ch21_report.overall_passed:
+                warnings.append(
+                    f"Chapter 21 Governance, CFS, Privacy/LDU & Billing Audit failed: {len(ch21_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch21_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
