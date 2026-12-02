@@ -89,6 +89,10 @@ from cortexa.session.chapter16_itp_bot_crm_emq_auditor import (
     Chapter16ItpBotCrmEmqAuditor,
     Chapter16ItpBotCrmEmqInput,
 )
+from cortexa.session.chapter17_multi_business_model_auditor import (
+    Chapter17MultiBusinessModelAuditor,
+    Chapter17MultiBusinessModelInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -183,6 +187,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "annual_growth_blueprint_telemetry": {"type": "object"},
                 "sgtm_datalayer_dedup_telemetry": {"type": "object"},
                 "itp_bot_crm_emq_telemetry": {"type": "object"},
+                "multi_business_model_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -352,7 +357,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..16})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..17})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -643,6 +648,14 @@ class MetaHospitalMcpRouter:
             ch16_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch16)}
             ch16_report = Chapter16ItpBotCrmEmqAuditor().run_audit(
                 Chapter16ItpBotCrmEmqInput.model_validate(ch16_payload)
+            )
+
+        ch17_report = None
+        raw_ch17 = args.get("multi_business_model_telemetry")
+        if isinstance(raw_ch17, Mapping):
+            ch17_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch17)}
+            ch17_report = Chapter17MultiBusinessModelAuditor().run_audit(
+                Chapter17MultiBusinessModelInput.model_validate(ch17_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1055,6 +1068,65 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch17_report is not None and (not ch17_report.overall_passed or ch17_report.scaling_blocked):
+            _ch17_block_keywords = (
+                "LEAD_MORE_VOLUME_JUNK_RISK",
+                "LEAD_HIGH_TICKET_INSTANT_FORM_MISMATCH",
+                "LEAD_CUSTOM_QUESTIONS_INSUFFICIENT",
+                "LEAD_CONDITIONAL_LOGIC_MISSING",
+                "LEAD_OTP_VERIFICATION_MISSING",
+                "LEAD_PREMATURE_PIXEL_BEFORE_OTP",
+                "LEAD_CALL_PICKUP_RATE_CRITICAL",
+                "LEAD_JUNK_RATE_EXCEEDED",
+                "LEAD_PREVIEW_DISQUALIFIED_NOT_EXCLUDED",
+                "CRM_CAPI_LEAD_ID_MISSING",
+                "CRM_CAPI_LEAD_ID_FORMAT_INVALID",
+                "CRM_CAPI_INVALID_ACTION_SOURCE",
+                "CRM_CAPI_MATCH_KEYS_OR_EVENTS_MISSING",
+                "CRM_CAPI_SALES_FUNNEL_UNMAPPED",
+                "CRM_CAPI_PERFORMANCE_GOAL_SUBOPTIMAL",
+                "CRM_CAPI_LEAD_ID_MATCH_RATE_LOW",
+                "CTWA_OPTIMIZING_FOR_CONVERSATIONS_INSTEAD_OF_PURCHASE",
+                "CTWA_INVALID_ACTION_SOURCE",
+                "CTWA_INVALID_MESSAGING_CHANNEL",
+                "CTWA_PURCHASE_PAYLOAD_INCOMPLETE",
+                "CTWA_MISSING_CLID_OR_PSID",
+                "CTWA_MBS_ORDER_VALUE_MISSING",
+                "CTWA_EVENTS_MANAGER_SOURCE_INACTIVE",
+                "CTWA_COST_PER_PURCHASE_UNMONITORED",
+                "APP_META_APP_ID_MISSING",
+                "APP_MMP_PARTNER_NOT_ACTIVATED",
+                "APP_IN_APP_EVENTS_UNMAPPED",
+                "APP_SKAN4_CONVERSION_STUDIO_UNCONFIGURED",
+                "APP_AEM_DISABLED",
+                "APP_EVENTS_MANAGER_OR_SKAN_RED",
+                "SAAS_DAY0_ATTRIBUTION_KEYS_NOT_PERSISTED",
+                "SAAS_ACTIVATION_PROXY_MISSING",
+                "SAAS_DELAYED_WEBHOOK_MISSING",
+                "SAAS_STRIPE_TEST_WEBHOOK_FAILED",
+                "SAAS_TRIAL_TO_PAID_CONVERSION_LOW",
+            )
+            if ch17_report.scaling_blocked and not ch17_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH17_MULTI_BUSINESS_MODEL: Scaling blocked by multi-business model guardrail"
+                )
+            for idx, item in enumerate(ch17_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch17_report.scaling_blocked or any(k in upper_item for k in _ch17_block_keywords):
+                    extra_blockers.append(f"CH17_MULTI_BUSINESS_MODEL: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH17_T{idx:02d}_MULTI_BUSINESS_MODEL",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch17 Multi-Business Model Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "MULTI_BUSINESS_MODEL_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1194,6 +1266,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 16 ITP/Bot/CRM/EMQ Audit failed: {len(ch16_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch16_report.warnings)
+        if ch17_report is not None:
+            out["chapter17_multi_business_model_audit"] = ch17_report.model_dump(mode="json")
+            if not ch17_report.overall_passed:
+                warnings.append(
+                    f"Chapter 17 Multi-Business Model Audit failed: {len(ch17_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch17_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
