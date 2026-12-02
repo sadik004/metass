@@ -53,6 +53,10 @@ from cortexa.session.chapter7_budget_scaling_auditor import (
     Chapter7BudgetScalingAuditor,
     Chapter7BudgetScalingInput,
 )
+from cortexa.session.chapter8_incrementality_mer_auditor import (
+    Chapter8IncrementalityMerAuditor,
+    Chapter8IncrementalityMerInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -138,6 +142,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "structure_telemetry": {"type": "object"},
                 "creative_telemetry": {"type": "object"},
                 "budget_scaling_telemetry": {"type": "object"},
+                "incrementality_mer_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -307,7 +312,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..7})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..8})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -528,6 +533,14 @@ class MetaHospitalMcpRouter:
                 Chapter7BudgetScalingInput.model_validate(scaling_payload)
             )
 
+        ch8_report = None
+        raw_inc_mer = args.get("incrementality_mer_telemetry")
+        if isinstance(raw_inc_mer, Mapping):
+            inc_mer_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_inc_mer)}
+            ch8_report = Chapter8IncrementalityMerAuditor().run_audit(
+                Chapter8IncrementalityMerInput.model_validate(inc_mer_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -612,6 +625,40 @@ class MetaHospitalMcpRouter:
                         requires_hitl_approval=True,
                     )
                 )
+        if ch8_report is not None and (not ch8_report.overall_passed or ch8_report.scaling_blocked):
+            _ch8_block_keywords = (
+                "DISCREPANCY",
+                "BELOW_FLOOR",
+                "MER FLOOR",
+                "NCAC",
+                "BREAK-EVEN",
+                "PRE-AD",
+                "WORKING CAPITAL",
+                "CASH CONVERSION",
+                "CANNIBAL",
+                "RETARGETING TRAP",
+                "ASC CAP",
+                "ASC SEGMENT",
+                "EXCLUSION",
+                "INCREMENTALITY",
+                "ORGANIC BASELINE",
+            )
+            for idx, item in enumerate(ch8_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch8_report.scaling_blocked or any(k in upper_item for k in _ch8_block_keywords):
+                    extra_blockers.append(f"CH8_INC_MER: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH8_T{idx:02d}_INC_MER",
+                        action_type=TreatmentActionType.SCALE_BUDGET_OR_BID,
+                        tier=TreatmentTier.TIER_2_STAGED_PAUSED,
+                        target_id=act_id_str,
+                        summary=f"Ch8 Incrementality/MER Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "INCREMENTALITY_MER_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
 
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
@@ -689,6 +736,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 7 Budget Scaling Audit failed: {len(ch7_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch7_report.warnings)
+        if ch8_report is not None:
+            out["chapter8_incrementality_mer_audit"] = ch8_report.model_dump(mode="json")
+            if not ch8_report.overall_passed:
+                warnings.append(
+                    f"Chapter 8 Incrementality & MER Audit failed: {len(ch8_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch8_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
