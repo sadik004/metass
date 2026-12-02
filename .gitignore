@@ -13,6 +13,9 @@ htmlcov/
 *.sqlite
 *.sqlite3
 .aci/
+.env
+.env.*
+!.env.example
 
 # Scratch, research extracts, and Web Gemini transcripts
 _gemini_*

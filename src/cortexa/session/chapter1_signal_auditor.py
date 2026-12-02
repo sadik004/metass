@@ -311,9 +311,10 @@ class Chapter1SignalAuditor:
         if stack == "sgtm":
             return (
                 [
-                    "Route sGTM through a first-party CNAME (e.g., sgtm.yourdomain.com) with Cookie Keeper enabled.",
-                    "Pass identical event_id from Web GTM to sGTM Meta CAPI tag and normalize value via Decimal major units.",
-                    "Gate firing on Google Consent Mode v2 (ad_storage='granted' && ad_user_data='granted').",
+                    "Route sGTM through a first-party CNAME (e.g., metrics.yourdomain.com, DNS-Only) with Cookie Keeper enabled.",
+                    "Pass identical event_id from Web GTM/Pixel to sGTM Meta CAPI tag and normalize value via Decimal major units.",
+                    "Map content_ids, content_type='product', and user_data.city (ct) in sGTM Meta CAPI tag overrides.",
+                    "Gate firing on Google Consent Mode v2 using strict booleans (consent_state.ad_storage: true/false, never string 'denied').",
                 ],
                 json.dumps(
                     {
@@ -324,8 +325,18 @@ class Chapter1SignalAuditor:
                             "customData": {
                                 "currency": f"{{{{Event Data - currency}}}} || {currency}",
                                 "value": "{{Event Data - value}}",
+                                "content_ids": "{{Event Data - content_ids}}",
+                                "content_type": "{{Event Data - content_type}} || product",
                             },
-                            "consentGate": ["ad_storage", "ad_user_data"],
+                            "userData": {
+                                "ct": "{{Event Data - user_data.city}}",
+                            },
+                            "consentGate": {
+                                "mode": "adStorageConsent",
+                                "require_boolean_consent_state": True,
+                                "ad_storage": True,
+                                "ad_user_data": True,
+                            },
                         }
                     },
                     indent=2,
@@ -463,6 +474,13 @@ class Chapter1SignalAuditor:
                         isinstance(it, dict) and (it.get("item_id") or it.get("id")) for it in val
                     ):
                         invalid.append("items (must be list of objects with item_id/id)")
+
+            if isinstance(raw_event.get("consent_state"), dict):
+                for ck, cv in raw_event["consent_state"].items():
+                    if not isinstance(cv, bool):
+                        invalid.append(
+                            f"consent_state.{ck}={cv!r} (Stape sGTM truthiness trap: !!'denied'===true; must be boolean true/false)"
+                        )
 
             if missing or invalid:
                 severity: Severity = "critical" if key == "purchase" else "high"

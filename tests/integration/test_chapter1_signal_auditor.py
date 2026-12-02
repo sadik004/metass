@@ -234,3 +234,48 @@ def test_meta_capi_dispatcher_crm_serializes_ctwa_clid_omits_none_lead_id() -> N
     ud = sent_bodies[0]["data"][0]["user_data"]
     assert "lead_id" not in ud
     assert ud["ctwa_clid"] == "ARAkL_WA_ONLY_777"
+
+
+def test_chapter1_stape_consent_boolean_guard() -> None:
+    from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor
+
+    auditor = Chapter1SignalAuditor()
+    bad_telemetry = SignalTelemetryInput(
+        site_url="https://shop.example.com",
+        pixel_id="1174315501626270",
+        datalayer_events=[
+            {
+                "event": "Purchase",
+                "event_id": "sh_purchase_1",
+                "consent_state": {"ad_storage": "denied", "ad_user_data": False},
+                "ecommerce": {
+                    "transaction_id": "ord_1",
+                    "value": "99.00",
+                    "currency": "USD",
+                    "items": [{"item_id": "sku_1"}],
+                },
+            }
+        ],
+    )
+    breaks = auditor.audit_datalayer_schema(bad_telemetry)
+    assert len(breaks) == 1
+    assert any("truthiness trap" in msg for msg in breaks[0].invalid_fields)
+
+    good_telemetry = SignalTelemetryInput(
+        site_url="https://shop.example.com",
+        pixel_id="1174315501626270",
+        datalayer_events=[
+            {
+                "event": "Purchase",
+                "event_id": "sh_purchase_1",
+                "consent_state": {"ad_storage": False, "ad_user_data": False},
+                "ecommerce": {
+                    "transaction_id": "ord_1",
+                    "value": "99.00",
+                    "currency": "USD",
+                    "items": [{"item_id": "sku_1"}],
+                },
+            }
+        ],
+    )
+    assert auditor.audit_datalayer_schema(good_telemetry) == []
