@@ -22,10 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 _ZERO = Decimal("0")
-_ONE = Decimal("1")
 _HUNDRED = Decimal("100")
 _Q2 = Decimal("0.01")
-_Q4 = Decimal("0.0001")
 
 _SAFE_VERTICAL_MAX_PCT = Decimal("25.00")
 _EXTREME_SURFING_PCT = Decimal("100.00")
@@ -52,8 +50,6 @@ _INACTIVE_STATUSES = frozenset(
 )
 _ABO_REQUIRED_ROLES = frozenset({"SANDBOX_TEST", "GEO_GUARANTEE"})
 _CBO_REQUIRED_ROLES = frozenset({"MAIN_SCALE", "ASC"})
-_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-_SEV_PREFIX = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}
 
 
 def _q2(value: Decimal) -> Decimal:
@@ -466,8 +462,12 @@ class Chapter7BudgetScalingAuditor:
             status_norm = _norm_upper(camp.effective_status, "ACTIVE")
             change_pct = _pct(camp.new_daily_budget - camp.previous_daily_budget, camp.previous_daily_budget)
             cpa_change_pct: Optional[Decimal] = None
+            zero_post_scale_cpa = False
             if camp.cpa_before_scale is not None and camp.cpa_before_scale > _ZERO and camp.cpa_after_scale is not None:
-                cpa_change_pct = _pct(camp.cpa_after_scale - camp.cpa_before_scale, camp.cpa_before_scale)
+                if camp.cpa_after_scale > _ZERO:
+                    cpa_change_pct = _pct(camp.cpa_after_scale - camp.cpa_before_scale, camp.cpa_before_scale)
+                else:
+                    zero_post_scale_cpa = True
 
             if status_norm in _INACTIVE_STATUSES:
                 warnings.append(
@@ -595,7 +595,21 @@ class Chapter7BudgetScalingAuditor:
                 else:
                     mode = "SAFE_REDUCTION"
 
-            if cpa_change_pct is not None:
+            if zero_post_scale_cpa and change_pct > _ZERO:
+                if camp.hours_post_scale >= 72:
+                    pullback_required = True
+                    mode = "PULLBACK_REQUIRED"
+                    codes.append("ZERO_CONVERSION_POST_SCALE_PULLBACK")
+                    pullback_ids.append(camp.campaign_id)
+                    issues.append(
+                        f"[7.1] Campaign {camp.campaign_id}: post-scale CPA is 0.00 (0 conversions) after {camp.hours_post_scale}h (>= 72h) — "
+                        f"pull back to {camp.previous_daily_budget} at 00:01 AM."
+                    )
+                else:
+                    warnings.append(
+                        f"[7.1] Campaign {camp.campaign_id}: post-scale CPA is 0.00 (0 conversions recorded at {camp.hours_post_scale}h); monitor closely."
+                    )
+            elif cpa_change_pct is not None:
                 if camp.hours_post_scale < 72 and cpa_change_pct > _ZERO and change_pct > _ZERO:
                     warnings.append(
                         f"[7.1] Campaign {camp.campaign_id}: only {camp.hours_post_scale}h post-scale; wait full 72h before judging CPA (+{cpa_change_pct}%)."
@@ -907,7 +921,7 @@ class Chapter7BudgetScalingAuditor:
             g1_issues.append("Active payment decline hold on Ad Account.")
         if not inp.daily_spending_limit_headroom_ok:
             g1_issues.append("Daily Spending Limit (DSL) lacks headroom for planned scale.")
-        if inp.asl_limit is not None:
+        if inp.asl_limit is not None and inp.asl_limit > _ZERO:
             asl_remaining = _q2(inp.asl_limit - inp.asl_spent)
             if asl_remaining <= _ZERO:
                 g1_issues.append(f"Account Spending Limit (ASL) exhausted (remaining={asl_remaining}).")

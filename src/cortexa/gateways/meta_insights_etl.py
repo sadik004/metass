@@ -66,8 +66,13 @@ def _extract_purchase_metrics(
         revenue = val_map.get("omni_purchase", _ZERO)
         return orders, revenue.quantize(_Q2, rounding=ROUND_HALF_UP)
 
-    orders = action_map.get("purchase", 0)
-    revenue = val_map.get("purchase", _ZERO)
+    if "purchase" in action_map or "purchase" in val_map:
+        orders = action_map.get("purchase", 0)
+        revenue = val_map.get("purchase", _ZERO)
+        return orders, revenue.quantize(_Q2, rounding=ROUND_HALF_UP)
+
+    orders = action_map.get("offsite_conversion.fb_pixel_purchase", 0)
+    revenue = val_map.get("offsite_conversion.fb_pixel_purchase", _ZERO)
     return orders, revenue.quantize(_Q2, rounding=ROUND_HALF_UP)
 
 
@@ -153,14 +158,14 @@ class MetaInsightsReadGateway:
         campaigns = self._paginate(
             f"{act_path}/campaigns",
             {
-                "fields": "id,name,objective,status,daily_budget,lifetime_budget,smart_promotion_type,bid_strategy",
+                "fields": "id,name,objective,status,effective_status,daily_budget,lifetime_budget,smart_promotion_type,bid_strategy",
                 "limit": 100,
             },
         )
         adsets = self._paginate(
             f"{act_path}/adsets",
             {
-                "fields": "id,name,campaign_id,status,daily_budget,learning_stage_info,optimization_goal",
+                "fields": "id,name,campaign_id,status,effective_status,daily_budget,learning_stage_info,optimization_goal",
                 "limit": 100,
             },
         )
@@ -180,8 +185,12 @@ class MetaInsightsReadGateway:
         spend_cap_major = _minor_to_major(account_info.get("spend_cap"))
         amount_spent_major = _minor_to_major(account_info.get("amount_spent"))
 
-        active_campaigns = [c for c in campaigns if str(c.get("status", "")).upper() == "ACTIVE"]
-        active_adsets = [a for a in adsets if str(a.get("status", "")).upper() == "ACTIVE"]
+        active_campaigns = [
+            c for c in campaigns if str(c.get("effective_status") or c.get("status") or "").upper() == "ACTIVE"
+        ]
+        active_adsets = [
+            a for a in adsets if str(a.get("effective_status") or a.get("status") or "").upper() == "ACTIVE"
+        ]
         learning_limited_count = sum(
             1
             for a in active_adsets

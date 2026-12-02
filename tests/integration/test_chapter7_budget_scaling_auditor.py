@@ -449,3 +449,86 @@ def test_chapter7_edge_cases_inf_nan_empty_and_zero_float_ast() -> None:
             raise AssertionError(f"Forbidden binary float constant {node.value!r} at line {node.lineno}")
         if isinstance(node, ast.Name) and node.id == "float":
             raise AssertionError(f"Forbidden float reference at line {node.lineno}")
+
+
+def test_chapter7_review_bug_fixes_asl_zero_cpa_zero_cooldown_and_etl() -> None:
+    from cortexa.gateways.meta_insights_etl import _extract_purchase_metrics
+
+    auditor = Chapter7BudgetScalingAuditor()
+
+    # 1. asl_limit=Decimal("0.00") means no ASL set on Meta — must NOT block scaling
+    dz_no_asl = auditor.audit_danger_zone(
+        PreScalingDangerZoneInput(
+            asl_limit=Decimal("0.00"),
+            asl_spent=Decimal("0.00"),
+            planned_30d_spend=Decimal("5000.00"),
+        )
+    )
+    assert dz_no_asl.passed is True
+    assert dz_no_asl.scaling_blocked is False
+    assert dz_no_asl.asl_remaining is None
+
+    # 2. cpa_after_scale == 0 must NOT report -100.00% improvement; >=72h triggers pullback
+    v_zero_cpa = auditor.audit_vertical_scaling(
+        VerticalScalingAuditInput(
+            campaigns=[
+                VerticalScalingCampaignInput(
+                    campaign_id="c_zero_cpa",
+                    previous_daily_budget=Decimal("100.00"),
+                    new_daily_budget=Decimal("120.00"),
+                    cpa_before_scale=Decimal("15.00"),
+                    cpa_after_scale=Decimal("0.00"),
+                    hours_post_scale=72,
+                )
+            ]
+        )
+    )
+    assert v_zero_cpa.passed is False
+    assert v_zero_cpa.findings[0].cpa_change_pct is None
+    assert v_zero_cpa.findings[0].pullback_required is True
+    assert "ZERO_CONVERSION_POST_SCALE_PULLBACK" in v_zero_cpa.findings[0].codes
+
+    # 3. Cooldown-only violation in meta_hospital_diagnose must propagate to GATE_5_CHAPTER_BLOCKER
+    router = MetaHospitalMcpRouter(meta_access_token="dummy_token", sleeper=lambda _: None)
+    diag_cooldown = router.handle_tool_call(
+        "meta_hospital_diagnose",
+        {
+            "ad_account_id": "act_ch7_cooldown",
+            "total_spend": "1000.00",
+            "total_revenue": "4000.00",
+            "total_orders": 100,
+            "cogs_per_order": "10.00",
+            "emq_score": "9.1",
+            "dedup_rate_pct": "98.0",
+            "cfs_score": "4.2",
+            "budget_scaling_telemetry": {
+                "vertical_scaling": {
+                    "campaigns": [
+                        {
+                            "campaign_id": "c_cool",
+                            "previous_daily_budget": "100.00",
+                            "new_daily_budget": "120.00",
+                            "hours_since_last_budget_change": 12,
+                            "stable_days_prior": 4,
+                            "purchases_last_3d": 15,
+                            "change_hour_local": 0,
+                            "change_minute_local": 1,
+                        }
+                    ]
+                }
+            },
+        },
+    )
+    assert diag_cooldown["ok"] is True
+    assert any(
+        "GATE_5_CHAPTER_BLOCKER: CH7_SCALING:" in g
+        for g in diag_cooldown["data"]["five_gate_preview"]["failed_gates"]
+    )
+
+    # 4. ETL fallback for offsite_conversion.fb_pixel_purchase when omni_purchase/purchase absent
+    orders, rev = _extract_purchase_metrics(
+        actions=[{"action_type": "offsite_conversion.fb_pixel_purchase", "value": "7"}],
+        action_values=[{"action_type": "offsite_conversion.fb_pixel_purchase", "value": "350.50"}],
+    )
+    assert orders == 7
+    assert rev == Decimal("350.50")
