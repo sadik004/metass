@@ -121,6 +121,10 @@ from cortexa.session.chapter24_specialized_verticals_enterprise_scaling_auditor 
     Chapter24SpecializedVerticalsAuditor,
     Chapter24SpecializedVerticalsInput,
 )
+from cortexa.session.chapter25_enterprise_governance_billing_api_v27_auditor import (
+    Chapter25EnterpriseGovernanceAuditor,
+    Chapter25EnterpriseGovernanceInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -223,6 +227,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "peak_season_multimarket_api_telemetry": {"type": "object"},
                 "modern_ai_attribution_creative_telemetry": {"type": "object"},
                 "specialized_verticals_enterprise_scaling_telemetry": {"type": "object"},
+                "enterprise_governance_billing_api_v27_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -392,7 +397,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..24})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..25})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -747,6 +752,14 @@ class MetaHospitalMcpRouter:
             ch24_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch24)}
             ch24_report = Chapter24SpecializedVerticalsAuditor().run_audit(
                 Chapter24SpecializedVerticalsInput.model_validate(ch24_payload)
+            )
+
+        ch25_report = None
+        raw_ch25 = args.get("enterprise_governance_billing_api_v27_telemetry")
+        if isinstance(raw_ch25, Mapping):
+            ch25_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch25)}
+            ch25_report = Chapter25EnterpriseGovernanceAuditor().run_audit(
+                Chapter25EnterpriseGovernanceInput.model_validate(ch25_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1503,6 +1516,56 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch25_report is not None and (not ch25_report.overall_passed or ch25_report.scaling_blocked):
+            _ch25_block_keywords = (
+                "CH25_WARMUP_MISSING_BUSINESS_INFO_OR_2FA",
+                "CH25_WARMUP_DISPOSABLE_OR_PREPAID_CARD",
+                "CH25_WARMUP_POLICY_UNSAFE_COPY",
+                "CH25_WARMUP_PAYMENT_FAILURE_DETECTED",
+                "CH25_WARMUP_DAY1_3_BUDGET_SPIKE",
+                "CH25_WARMUP_DAY1_3_UNSAFE_OBJECTIVE",
+                "CH25_WARMUP_DAY4_7_BUDGET_SPIKE",
+                "CH25_WARMUP_VELOCITY_EXCEEDS_30PCT",
+                "CH25_BILLING_TAX_ID_NOT_REGISTERED",
+                "CH25_BILLING_INVALID_BD_13_DIGIT_BIN",
+                "CH25_BILLING_NON_USD_CURRENCY_FX_LEAK",
+                "CH25_BILLING_UNEXPLAINED_VAT_OR_FX_SURCHARGE",
+                "CH25_DATASET_FRAGMENTED_MULTI_PIXEL",
+                "CH25_DATASET_MISSING_PARTNER_ASSIGNMENT",
+                "CH25_CUSTOM_CONVERSION_UNMAPPED_EVENTS",
+                "CH25_CUSTOM_CONVERSION_NOT_ACTIVE",
+                "CH25_API_NON_V27_VERSION",
+                "CH25_API_INVALID_CAMPAIGN_OBJECTIVE",
+                "CH25_API_MISSING_GUIDED_CREATION",
+                "CH25_API_DEPRECATED_FIELD_SENT",
+                "CH25_API_SILENT_GENAI_DEFAULT_ENABLED",
+                "CH25_API_BUC_CIRCUIT_BREAKER_OPEN",
+                "CH25_API_MISSING_FULL_JITTER_BACKOFF",
+                "CH25_API_FAIL_OPEN_ACTIVE_DEFAULT",
+                "CH25_API_MISSING_SAGA_ROLLBACK",
+                "CH25_API_ORPHANED_OBJECTS_PRESENT",
+            )
+            if ch25_report.scaling_blocked and not ch25_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH25_ENTERPRISE_GOVERNANCE: Scaling blocked by enterprise governance, billing, or API v27.0 guardrail"
+                )
+            for idx, item in enumerate(ch25_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch25_report.scaling_blocked or any(k in upper_item for k in _ch25_block_keywords):
+                    extra_blockers.append(f"CH25_ENTERPRISE_GOVERNANCE: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH25_T{idx:02d}_ENTERPRISE_GOVERNANCE_API_V27",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch25 Enterprise Governance / Billing / API v27.0 Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "ENTERPRISE_GOVERNANCE_BILLING_API_V27_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1698,6 +1761,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 24 Specialized Verticals & Enterprise Scaling Audit failed: {len(ch24_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch24_report.warnings)
+        if ch25_report is not None:
+            out["chapter25_enterprise_governance_audit"] = ch25_report.model_dump(mode="json")
+            if not ch25_report.overall_passed:
+                warnings.append(
+                    f"Chapter 25 Enterprise Governance, Billing & API v27.0 Audit failed: {len(ch25_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch25_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
