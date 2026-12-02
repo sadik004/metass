@@ -199,6 +199,10 @@ class FiveGateIntegrityVerifier:
                 )
                 hints.append("Respect the 24-hour bid/budget cooldown lock to avoid resetting learning phase.")
 
+        for blocker in audit.extra_blockers:
+            failed.append(f"GATE_5_CHAPTER_BLOCKER: {blocker}")
+            hints.append(f"Resolve chapter blocker '{blocker}' before Tier 3 live scaling.")
+
         return self._build_verdict(audit.tier, failed, bypassed, hints)
 
     def enforce_or_raise(

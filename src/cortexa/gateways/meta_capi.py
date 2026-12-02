@@ -303,11 +303,14 @@ class MetaGraphV27Client:
             self._enforce_object_edit_spacing(edit_object_id)
 
         query_map: Dict[str, Any] = dict(params or {})
-        query_map["access_token"] = self._access_token
-        full_url = f"{self._base_url}/{path.lstrip('/')}?{urlencode(query_map)}"
+        base_endpoint = f"{self._base_url}/{path.lstrip('/')}"
+        full_url = f"{base_endpoint}?{urlencode(query_map)}" if query_map else base_endpoint
 
         body_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else None
-        req_headers = {"Accept": "application/json"}
+        req_headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self._access_token}",
+        }
         if body_bytes is not None:
             req_headers["Content-Type"] = "application/json"
 
@@ -394,10 +397,12 @@ class MetaCapiDispatcher:
         client: MetaGraphV27Client,
         *,
         task_queue: Optional[DeferredQueueProtocol] = None,
+        state_store: Optional[Any] = None,
         clock_epoch: Callable[[], int] = lambda: int(time.time()),
     ) -> None:
         self._client = client
         self._task_queue = task_queue
+        self._state_store = state_store
         self._clock_epoch = clock_epoch
         self._seen_events: Dict[Tuple[str, str, str], int] = {}
 
@@ -406,6 +411,8 @@ class MetaCapiDispatcher:
         expired = [k for k, ts in self._seen_events.items() if ts < cutoff]
         for key in expired:
             del self._seen_events[key]
+        if self._state_store is not None:
+            self._state_store.evict_expired_events(now_ts, self.DEDUP_WINDOW_SECONDS)
 
     @staticmethod
     def normalize_and_hash_user_data(user_data: CapiUserDataDTO) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
@@ -551,17 +558,30 @@ class MetaCapiDispatcher:
 
     def dispatch_web_events(self, req: CapiDispatchRequestDTO) -> CapiDispatchResultDTO:
         """Normalize, deduplicate (48h window), and dispatch web CAPI events."""
-        self._evict_expired(self._clock_epoch())
+        now_ts = self._clock_epoch()
+        self._evict_expired(now_ts)
         outbound: List[Dict[str, Any]] = []
         warnings: List[str] = []
         skipped = 0
 
         for ev in req.events:
             dedup_key = (req.pixel_id, ev.event_name, ev.event_id)
-            if dedup_key in self._seen_events:
+            already_seen = dedup_key in self._seen_events or (
+                self._state_store is not None
+                and self._state_store.is_event_seen(
+                    req.pixel_id,
+                    ev.event_name,
+                    ev.event_id,
+                    now_ts,
+                    self.DEDUP_WINDOW_SECONDS,
+                )
+            )
+            if already_seen:
                 skipped += 1
                 continue
             self._seen_events[dedup_key] = ev.event_time
+            if self._state_store is not None:
+                self._state_store.mark_event_seen(req.pixel_id, ev.event_name, ev.event_id, ev.event_time)
             serialized, ev_warnings = self._serialize_event(ev)
             outbound.append(serialized)
             warnings.extend(ev_warnings)
@@ -725,7 +745,7 @@ class MetaCampaignGateway:
             "name": spec.campaign_name,
             "objective": "OUTCOME_SALES",
             "status": spec.status,
-            "special_ad_categories": [],
+            "special_ad_categories": list(spec.special_ad_categories),
             "bid_strategy": spec.bid_strategy.value,
         }
         if daily_minor is not None:
@@ -770,7 +790,8 @@ class MetaCampaignGateway:
         if spec.bid_amount is not None:
             adset_payload["bid_amount"] = to_minor_units(spec.bid_amount)
         if spec.roas_average_floor is not None:
-            adset_payload["roas_average_floor"] = float(spec.roas_average_floor)
+            roas_bps = int((spec.roas_average_floor * Decimal("10000")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            adset_payload["bid_constraints"] = {"roas_average_floor": roas_bps}
         if spec.start_time:
             adset_payload["start_time"] = spec.start_time
         if spec.end_time:

@@ -153,6 +153,8 @@ class DiagnosisInput:
     ncac_campaigns: Tuple[NcacAuditInput, ...] = ()
     catalogs: Tuple[CatalogAuditInput, ...] = ()
     overlap_pairs: Tuple[OverlapAuditInput, ...] = ()
+    extra_gate_blockers: Tuple[str, ...] = ()
+    extra_treatments: Tuple[TreatmentActionDTO, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -379,6 +381,10 @@ class MetaHospitalEngine:
                     requires_hitl_approval=True,
                 )
             )
+            seq += 1
+
+        if inp.extra_treatments:
+            treatments.extend(inp.extra_treatments)
 
         # Read-only Tier 3 5-Gate Preview
         preview_audit = FiveGateAuditInputDTO(
@@ -393,6 +399,7 @@ class MetaHospitalEngine:
             cfs_score=inp.cfs_score,
             stat_sig_passed=(any_sig_winner if ncac_results else True),
             auction_overlap_pct=max_overlap,
+            extra_blockers=inp.extra_gate_blockers,
         )
         five_gate_preview = self._verifier.evaluate(
             preview_audit,
@@ -440,6 +447,12 @@ class MetaHospitalEngine:
             if diagnosis.ncac_audits
             else True
         )
+        prefix = "GATE_5_CHAPTER_BLOCKER: "
+        chapter_blockers = tuple(
+            g[len(prefix):]
+            for g in (diagnosis.five_gate_preview.failed_gates if diagnosis.five_gate_preview else ())
+            if g.startswith(prefix)
+        )
 
         outcomes: List[TreatmentActionOutcome] = []
         warnings: List[str] = []
@@ -465,6 +478,7 @@ class MetaHospitalEngine:
                 cfs_score=diagnosis.cfs_score,
                 stat_sig_passed=stat_sig_ok,
                 auction_overlap_pct=max_overlap,
+                extra_blockers=chapter_blockers,
             )
 
             spec_for_action = (campaign_specs or {}).get(action_id)

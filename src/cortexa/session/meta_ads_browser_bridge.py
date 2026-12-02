@@ -106,6 +106,11 @@ _OVERLAP_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"(\d{1,3}(?:\.\d{1,2})?)\s*%\s*(?:auction\s+overlap|overlap\s+rate)", re.IGNORECASE),
 )
 
+_FTIR_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:first[- ]time\s+impression\s+ratio|ftir)\s*[:\-]?\s*(\d{1,3}(?:\.\d{1,2})?)\s*%", re.IGNORECASE),
+    re.compile(r"(\d{1,3}(?:\.\d{1,2})?)\s*%\s*(?:first[- ]time\s+impression\s+ratio|ftir)", re.IGNORECASE),
+)
+
 _AD_LIB_ID_RE = re.compile(r"(?:library\s+id|ad\s+id)\s*[:#]?\s*(\d{8,20})", re.IGNORECASE)
 _STARTED_RUNNING_RE = re.compile(r"started\s+running\s+on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 _CTA_RE = re.compile(r"\b(Shop Now|Learn More|Sign Up|Get Offer|Book Now|Order Now|Download|Apply Now)\b", re.IGNORECASE)
@@ -170,6 +175,7 @@ class DeliveryOverlapSnapshotDTO(_SerializableDTO):
     adset_id: str
     overlap_rate_pct: Optional[Decimal]
     is_self_bidding_risk: bool
+    ftir_pct: Optional[Decimal] = None
     paused_for_human: Optional[HumanCheckpointPauseDTO] = None
     warnings: Tuple[str, ...] = ()
 
@@ -360,6 +366,7 @@ class MetaAdsBrowserBridge:
 
         blob = f"{snap.get('markdown', '')}\n{snap.get('indexed_summary', '')}"
         overlap: Optional[Decimal] = None
+        ftir: Optional[Decimal] = None
         warnings: List[str] = []
 
         for pattern in _OVERLAP_PATTERNS:
@@ -373,14 +380,28 @@ class MetaAdsBrowserBridge:
                 except InvalidOperation as exc:
                     _logger.warning("Invalid Auction Overlap percentage parsed: %s", exc)
 
+        for pattern in _FTIR_PATTERNS:
+            match = pattern.search(blob)
+            if match:
+                try:
+                    val = Decimal(match.group(1)).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    if _ZERO <= val <= _HUNDRED:
+                        ftir = val
+                        break
+                except InvalidOperation as exc:
+                    _logger.warning("Invalid FTIR percentage parsed: %s", exc)
+
         if overlap is None:
             warnings.append("Auction Overlap% not visible; confirm Delivery Insights drawer is expanded.")
+        if ftir is None:
+            warnings.append("First-Time Impression Ratio (FTIR)% not visible in Delivery Insights.")
 
         return DeliveryOverlapSnapshotDTO(
             session_id=session_id,
             adset_id=adset_id,
             overlap_rate_pct=overlap,
             is_self_bidding_risk=(overlap is not None and overlap >= self._max_overlap),
+            ftir_pct=ftir,
             warnings=tuple(warnings),
         )
 

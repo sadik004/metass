@@ -317,6 +317,7 @@ class OutcomeSalesSpecDTO(_SerializableDTO):
     bid_strategy: BidStrategy = BidStrategy.LOWEST_COST_WITHOUT_CAP
     bid_amount: Optional[Decimal] = None
     roas_average_floor: Optional[Decimal] = None
+    special_ad_categories: Tuple[str, ...] = ()
     countries: Tuple[str, ...] = ("US",)
     advantage_audience: int = 1
     restrict_mobile_devices_v27: bool = False
@@ -535,6 +536,7 @@ class FiveGateAuditInputDTO(_SerializableDTO):
     cfs_score: Decimal
     stat_sig_passed: bool = True
     auction_overlap_pct: Decimal = Decimal("0.00")
+    extra_blockers: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

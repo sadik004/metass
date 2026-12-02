@@ -63,6 +63,9 @@ from cortexa.contracts.meta_ads_models import (
     HospitalDiagnosisDTO,
     OutcomeSalesResultDTO,
     OutcomeSalesSpecDTO,
+    TreatmentActionDTO,
+    TreatmentActionType,
+    TreatmentTier,
 )
 from cortexa.contracts.sanitized_logger import SanitizedLogFormatter
 from cortexa.gateways.colab_bridge import ColabEconometricsBridge, ColabMcpError
@@ -72,7 +75,13 @@ from cortexa.gateways.meta_capi import (
     MetaCampaignGateway,
     MetaCapiDispatcher,
     MetaGraphV27Client,
+    MetaSagaRollbackError,
 )
+from cortexa.gateways.meta_insights_etl import (
+    MetaInsightsReadGateway,
+    get_chapter_schema_resource,
+)
+from cortexa.gateways.sqlite_state_store import SqliteStateStore, StateStoreProtocol
 
 
 _logger = logging.getLogger(__name__)
@@ -124,11 +133,10 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "bidding_telemetry": {"type": "object"},
                 "structure_telemetry": {"type": "object"},
                 "creative_telemetry": {"type": "object"},
+                "auto_fetch_live": {"type": "boolean", "default": False},
+                "date_preset": {"type": "string", "default": "last_7d"},
             },
-            "required": [
-                "ad_account_id", "total_spend", "total_revenue", "total_orders",
-                "cogs_per_order", "emq_score", "dedup_rate_pct", "cfs_score",
-            ],
+            "required": ["ad_account_id"],
         },
     },
     {
@@ -253,6 +261,9 @@ class MetaHospitalMcpRouter:
         task_queue: Optional[DeferredQueueProtocol] = None,
         sleeper: Optional[Callable[[float], None]] = None,
         engine: Optional[MetaHospitalEngine] = None,
+        state_store: Optional[StateStoreProtocol] = None,
+        state_db_path: Optional[str] = None,
+        browser_bridge: Optional[Any] = None,
     ) -> None:
         self._meta_token = meta_access_token or os.environ.get("META_ACCESS_TOKEN", "")
         self._meta_base_url = meta_base_url
@@ -262,6 +273,9 @@ class MetaHospitalMcpRouter:
         self._task_queue = task_queue
         self._sleeper = sleeper
         self._engine = engine or MetaHospitalEngine()
+        resolved_db = state_db_path or os.environ.get("METAS_STATE_DB_PATH", ":memory:")
+        self._state_store: StateStoreProtocol = state_store or SqliteStateStore(resolved_db)
+        self._browser_bridge = browser_bridge
 
         self._client: Optional[MetaGraphV27Client] = None
         self._capi: Optional[MetaCapiDispatcher] = None
@@ -277,10 +291,19 @@ class MetaHospitalMcpRouter:
             if self._sleeper is not None:
                 kwargs["sleeper"] = self._sleeper
             self._client = MetaGraphV27Client(self._meta_token, **kwargs)
-            self._capi = MetaCapiDispatcher(self._client, task_queue=self._task_queue)
+            self._capi = MetaCapiDispatcher(
+                self._client,
+                task_queue=self._task_queue,
+                state_store=self._state_store,
+            )
             self._campaign_gw = MetaCampaignGateway(self._client)
         assert self._capi is not None and self._campaign_gw is not None
         return self._client, self._capi, self._campaign_gw
+
+    @staticmethod
+    def read_resource(uri: str) -> Dict[str, Any]:
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..6})."""
+        return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
         if self._colab is None:
@@ -318,6 +341,15 @@ class MetaHospitalMcpRouter:
         try:
             data, warnings = handler(arguments)
             return {"ok": True, "tool": name, "data": data, "warnings": warnings}
+        except MetaSagaRollbackError as exc:
+            _logger.warning("Metas MCP tool %s triggered Saga rollback: %s", name, exc)
+            return {
+                "ok": False,
+                "tool": name,
+                "error": _SANITIZER.sanitize_message(str(exc)),
+                "rollback_receipt": exc.receipt.to_dict(),
+                "warnings": [f"{name} rolled back via Saga"],
+            }
         except (ValueError, KeyError, TypeError, MetaApiError, ColabMcpError) as exc:
             _logger.warning("Metas MCP tool %s failed: %s", name, exc)
             return {
@@ -328,6 +360,27 @@ class MetaHospitalMcpRouter:
             }
 
     def _handle_diagnose(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        merged_args: Dict[str, Any] = dict(args)
+        etl_warnings: List[str] = []
+        etl_summary: Optional[Dict[str, Any]] = None
+        if bool(merged_args.get("auto_fetch_live", False)):
+            client, _, _ = self._get_meta_stack()
+            etl = MetaInsightsReadGateway(client)
+            fetched, etl_warnings = etl.fetch_account_telemetry(
+                str(merged_args["ad_account_id"]),
+                date_preset=str(merged_args.get("date_preset", "last_7d")),
+                cogs_per_order=_dec(merged_args.get("cogs_per_order", "0")),
+                shipping_and_fees_per_order=_dec(merged_args.get("shipping_and_fees_per_order", "0")),
+            )
+            etl_summary = fetched.pop("etl_summary", None)
+            for k, v in fetched.items():
+                if k not in merged_args or merged_args[k] is None:
+                    merged_args[k] = v
+            merged_args.setdefault("emq_score", "0")
+            merged_args.setdefault("dedup_rate_pct", "0")
+            merged_args.setdefault("cfs_score", "0")
+
+        args = merged_args
         creatives = tuple(
             CreativeAuditInput(
                 ad_id=str(c["ad_id"]),
@@ -411,8 +464,102 @@ class MetaHospitalMcpRouter:
             ch2_report is not None and bool(ch2_report.attribution_window.deprecated_windows_detected)
         )
 
+        ch3_report = None
+        raw_auc = args.get("auction_telemetry")
+        if isinstance(raw_auc, Mapping):
+            auc_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_auc)}
+            ch3_report = Chapter3AuctionAuditor().run_audit(
+                Chapter3AuctionInput.model_validate(auc_payload)
+            )
+
+        ch4_report = None
+        raw_bid = args.get("bidding_telemetry")
+        if isinstance(raw_bid, Mapping):
+            bid_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_bid)}
+            ch4_report = Chapter4BiddingPacingAuditor().run_audit(
+                Chapter4BiddingPacingInput.model_validate(bid_payload)
+            )
+
+        ch5_report = None
+        raw_struct = args.get("structure_telemetry")
+        if isinstance(raw_struct, Mapping):
+            struct_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_struct)}
+            ch5_report = Chapter5StructureAuditor().run_audit(
+                Chapter5StructureInput.model_validate(struct_payload)
+            )
+            if not overlap_pairs and ch5_report.overlap_results:
+                raw_ov_map = {
+                    (str(ov.get("adset_a_id", "")), str(ov.get("adset_b_id", ""))): ov
+                    for ov in (raw_struct.get("overlap_pairs") or ())
+                }
+                overlap_pairs = tuple(
+                    OverlapAuditInput(
+                        adset_a_id=r.adset_a_id,
+                        adset_b_id=r.adset_b_id,
+                        overlap_rate_pct=_dec(
+                            raw_ov_map[(r.adset_a_id, r.adset_b_id)].get("auction_overlap_rate_pct")
+                            or raw_ov_map[(r.adset_a_id, r.adset_b_id)].get("overlap_rate_pct")
+                            or "0"
+                        ),
+                        adset_spends=(),
+                    )
+                    for r in ch5_report.overlap_results
+                    if r.status != "ineligible" and (r.adset_a_id, r.adset_b_id) in raw_ov_map
+                )
+
+        ch6_report = None
+        raw_creative = args.get("creative_telemetry")
+        if isinstance(raw_creative, Mapping):
+            creative_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_creative)}
+            ch6_report = Chapter6CreativeAuditor().run_audit(
+                Chapter6CreativeInput.model_validate(creative_payload)
+            )
+
+        extra_blockers: List[str] = []
+        extra_treatments: List[TreatmentActionDTO] = []
+        act_id_str = str(args["ad_account_id"])
+        if ch3_report is not None and not ch3_report.overall_passed:
+            for item in ch3_report.priority_fix_plan:
+                if any(k in item.upper() for k in ("QUALITY_RANKING", "BID_CAP", "AUCTION_OVERLAP", "BELOW_AVERAGE")):
+                    extra_blockers.append(f"CH3_AUCTION: {item[:80]}")
+        if ch4_report is not None and not ch4_report.overall_passed:
+            for item in ch4_report.priority_fix_plan:
+                if any(k in item.upper() for k in ("SPENDING_LIMIT", "LEARNING_LIMITED", "PACING")):
+                    extra_blockers.append(f"CH4_BIDDING_PACING: {item[:80]}")
+        if ch5_report is not None and not ch5_report.overall_passed:
+            for idx, item in enumerate(ch5_report.priority_fix_plan, start=1):
+                extra_blockers.append(f"CH5_STRUCTURE: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH5_T{idx:02d}_STRUCTURE",
+                        action_type=TreatmentActionType.CREATE_PAUSED_OUTCOME_SALES,
+                        tier=TreatmentTier.TIER_2_STAGED_PAUSED,
+                        target_id=act_id_str,
+                        summary=f"Ch5 Structure Fix: {item[:120]}",
+                        parameters={"status": "PAUSED"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+        if ch6_report is not None and not ch6_report.overall_passed:
+            for idx, item in enumerate(ch6_report.priority_fix_plan, start=1):
+                if "FATIGUE" in item.upper():
+                    extra_blockers.append(f"CH6_CREATIVE_FATIGUE: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH6_T{idx:02d}_CREATIVE",
+                        action_type=TreatmentActionType.PAUSE_BLEEDING_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch6 Creative Fix: {item[:120]}",
+                        parameters={"status": "PAUSED"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
-            ad_account_id=str(args["ad_account_id"]),
+            ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
             total_revenue=_dec(args["total_revenue"]),
             total_orders=int(args["total_orders"]),
@@ -428,15 +575,20 @@ class MetaHospitalMcpRouter:
             ncac_campaigns=ncac_campaigns,
             catalogs=catalogs,
             overlap_pairs=overlap_pairs,
+            extra_gate_blockers=tuple(extra_blockers),
+            extra_treatments=tuple(extra_treatments),
         )
         report = self._engine.diagnose(inp)
         self._diagnoses[report.ad_account_id] = report
-        warnings: List[str] = []
+        self._state_store.save_diagnosis(report.ad_account_id, report)
+        warnings: List[str] = list(etl_warnings)
         if report.five_gate_preview and report.five_gate_preview.failed_gates:
             warnings.append(
                 f"Tier 3 scaling currently gated by: {', '.join(report.five_gate_preview.failed_gates)}"
             )
         out = report.to_dict()
+        if etl_summary is not None:
+            out["etl_summary"] = etl_summary
         if ch1_report is not None:
             out["chapter1_signal_audit"] = ch1_report.model_dump(mode="json")
             if not ch1_report.overall_passed:
@@ -449,46 +601,26 @@ class MetaHospitalMcpRouter:
                 warnings.append(
                     f"Chapter 2 Attribution Audit failed: {len(ch2_report.priority_fix_plan)} priority fix(es)."
                 )
-        raw_auc = args.get("auction_telemetry")
-        if isinstance(raw_auc, Mapping):
-            auc_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_auc)}
-            ch3_report = Chapter3AuctionAuditor().run_audit(
-                Chapter3AuctionInput.model_validate(auc_payload)
-            )
+        if ch3_report is not None:
             out["chapter3_auction_audit"] = ch3_report.model_dump(mode="json")
             if not ch3_report.overall_passed:
                 warnings.append(
                     f"Chapter 3 Auction Audit failed: {len(ch3_report.priority_fix_plan)} priority fix(es)."
                 )
-        raw_bid = args.get("bidding_telemetry")
-        if isinstance(raw_bid, Mapping):
-            bid_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_bid)}
-            ch4_report = Chapter4BiddingPacingAuditor().run_audit(
-                Chapter4BiddingPacingInput.model_validate(bid_payload)
-            )
+        if ch4_report is not None:
             out["chapter4_bidding_pacing_audit"] = ch4_report.model_dump(mode="json")
             if not ch4_report.overall_passed:
                 warnings.append(
                     f"Chapter 4 Bidding/Pacing Audit failed: {len(ch4_report.priority_fix_plan)} priority fix(es)."
                 )
-        raw_struct = args.get("structure_telemetry")
-        if isinstance(raw_struct, Mapping):
-            struct_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_struct)}
-            ch5_report = Chapter5StructureAuditor().run_audit(
-                Chapter5StructureInput.model_validate(struct_payload)
-            )
+        if ch5_report is not None:
             out["chapter5_structure_audit"] = ch5_report.model_dump(mode="json")
             if not ch5_report.overall_passed:
                 warnings.append(
                     f"Chapter 5 Structure Audit failed: {len(ch5_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch5_report.warnings)
-        raw_creative = args.get("creative_telemetry")
-        if isinstance(raw_creative, Mapping):
-            creative_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_creative)}
-            ch6_report = Chapter6CreativeAuditor().run_audit(
-                Chapter6CreativeInput.model_validate(creative_payload)
-            )
+        if ch6_report is not None:
             out["chapter6_creative_audit"] = ch6_report.model_dump(mode="json")
             if not ch6_report.overall_passed:
                 warnings.append(
@@ -499,7 +631,7 @@ class MetaHospitalMcpRouter:
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         ad_account_id = str(args["ad_account_id"])
-        diagnosis = self._diagnoses.get(ad_account_id)
+        diagnosis = self._diagnoses.get(ad_account_id) or self._state_store.load_diagnosis(ad_account_id)
         if diagnosis is None:
             raise ValueError(
                 f"No Phase 1 diagnosis cached for ad_account_id={ad_account_id!r}; run meta_hospital_diagnose first"
@@ -527,6 +659,7 @@ class MetaHospitalMcpRouter:
                 roas_average_floor=(
                     _dec(raw_spec["roas_average_floor"]) if raw_spec.get("roas_average_floor") is not None else None
                 ),
+                special_ad_categories=tuple(str(c) for c in (raw_spec.get("special_ad_categories") or ())),
                 countries=tuple(str(c) for c in (raw_spec.get("countries") or ("US",))),
                 advantage_audience=int(raw_spec.get("advantage_audience", 1)),
                 restrict_mobile_devices_v27=bool(raw_spec.get("restrict_mobile_devices_v27", False)),
@@ -657,6 +790,14 @@ class MetaHospitalMcpRouter:
         warnings: List[str] = []
 
         if ad_type != "POLITICAL_AND_ISSUE_ADS" and not any(c in _EU_UK_ISO_CODES for c in countries):
+            if self._browser_bridge is not None and bool(args.get("use_browser_bridge", False)):
+                xray = self._browser_bridge.scrape_non_eu_ad_library(
+                    session_id=str(args.get("session_id", "xray_default")),
+                    query=str(args.get("search_terms", "")),
+                    country=countries[0],
+                    reuse_existing=True,
+                )
+                return xray.to_dict(), list(xray.warnings)
             warnings.append(
                 "Non-EU/UK commercial query detected: Meta /ads_archive API returns empty for US/non-EU "
                 "commercial ads; escalate to Mode A stealth_open_page + stealth_get_snapshot."
