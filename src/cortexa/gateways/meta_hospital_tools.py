@@ -101,6 +101,10 @@ from cortexa.session.chapter19_unit_economics_cod_incrementality_auditor import 
     Chapter19UnitEconomicsCodIncrementalityAuditor,
     Chapter19UnitEconomicsCodIncrementalityInput,
 )
+from cortexa.session.chapter20_creative_ops_whitelisting_safety_auditor import (
+    Chapter20CreativeOpsWhitelistingSafetyAuditor,
+    Chapter20CreativeOpsWhitelistingSafetyInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -198,6 +202,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "multi_business_model_telemetry": {"type": "object"},
                 "catalog_dpa_telemetry": {"type": "object"},
                 "unit_economics_cod_incrementality_telemetry": {"type": "object"},
+                "creative_ops_whitelisting_safety_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -367,7 +372,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..19})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..20})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -682,6 +687,14 @@ class MetaHospitalMcpRouter:
             ch19_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch19)}
             ch19_report = Chapter19UnitEconomicsCodIncrementalityAuditor().run_audit(
                 Chapter19UnitEconomicsCodIncrementalityInput.model_validate(ch19_payload)
+            )
+
+        ch20_report = None
+        raw_ch20 = args.get("creative_ops_whitelisting_safety_telemetry")
+        if isinstance(raw_ch20, Mapping):
+            ch20_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch20)}
+            ch20_report = Chapter20CreativeOpsWhitelistingSafetyAuditor().run_audit(
+                Chapter20CreativeOpsWhitelistingSafetyInput.model_validate(ch20_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1239,6 +1252,41 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch20_report is not None and (not ch20_report.overall_passed or ch20_report.scaling_blocked):
+            _ch20_block_keywords = (
+                "CH20_POST_ID_STACKING_MISSING",
+                "CH20_COMMENT_LINK_BLOCKING_DISABLED",
+                "CH20_UNMODERATED_TOXIC_COMMENTS",
+                "CH20_AUDIENCE_SEGMENTS_NOT_MAPPED",
+                "CH20_ASC_EXISTING_CAP_TOO_HIGH_ONETIME",
+                "CH20_ASC_EXISTING_CAP_TOO_HIGH_REPEATABLE",
+                "CH20_MANUAL_COLD_EXCLUSIONS_MISSING",
+                "CH20_NEW_AUDIENCE_SHARE_BELOW_80PCT",
+                "CH20_INVENTORY_FILTER_EXPANDED",
+                "CH20_PUBLISHER_BLOCKLIST_MISSING",
+                "CH20_AUDIENCE_NETWORK_BOT_CLICK_BLEED",
+            )
+            if ch20_report.scaling_blocked and not ch20_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH20_CREATIVE_OPS_SAFETY: Scaling blocked by creative ops, exclusion hygiene or brand safety guardrail"
+                )
+            for idx, item in enumerate(ch20_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch20_report.scaling_blocked or any(k in upper_item for k in _ch20_block_keywords):
+                    extra_blockers.append(f"CH20_CREATIVE_OPS_SAFETY: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH20_T{idx:02d}_CREATIVE_OPS_SAFETY",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch20 Creative Ops / Whitelisting / Safety Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "CREATIVE_OPS_WHITELISTING_SAFETY_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1399,6 +1447,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 19 Unit Economics, COD & Incrementality Audit failed: {len(ch19_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch19_report.warnings)
+        if ch20_report is not None:
+            out["chapter20_creative_ops_whitelisting_safety_audit"] = ch20_report.model_dump(mode="json")
+            if not ch20_report.overall_passed:
+                warnings.append(
+                    f"Chapter 20 Creative Ops, Whitelisting & Brand Safety Audit failed: {len(ch20_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch20_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
