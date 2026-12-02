@@ -93,6 +93,10 @@ from cortexa.session.chapter17_multi_business_model_auditor import (
     Chapter17MultiBusinessModelAuditor,
     Chapter17MultiBusinessModelInput,
 )
+from cortexa.session.chapter18_catalog_dpa_auditor import (
+    Chapter18CatalogDpaAuditor,
+    Chapter18CatalogDpaInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -188,6 +192,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "sgtm_datalayer_dedup_telemetry": {"type": "object"},
                 "itp_bot_crm_emq_telemetry": {"type": "object"},
                 "multi_business_model_telemetry": {"type": "object"},
+                "catalog_dpa_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -357,7 +362,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..17})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..18})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -656,6 +661,14 @@ class MetaHospitalMcpRouter:
             ch17_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch17)}
             ch17_report = Chapter17MultiBusinessModelAuditor().run_audit(
                 Chapter17MultiBusinessModelInput.model_validate(ch17_payload)
+            )
+
+        ch18_report = None
+        raw_ch18 = args.get("catalog_dpa_telemetry")
+        if isinstance(raw_ch18, Mapping):
+            ch18_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch18)}
+            ch18_report = Chapter18CatalogDpaAuditor().run_audit(
+                Chapter18CatalogDpaInput.model_validate(ch18_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1127,6 +1140,49 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch18_report is not None and (not ch18_report.overall_passed or ch18_report.scaling_blocked):
+            _ch18_block_keywords = (
+                "CH18_EVENT_SOURCE_NOT_CONNECTED",
+                "CH18_CONTENT_TYPE_ID_MISMATCH",
+                "CH18_CATALOG_ID_FORMAT_MISMATCH",
+                "CH18_VIEW_CONTENT_MATCH_RATE_LOW",
+                "CH18_ADD_TO_CART_MATCH_RATE_LOW",
+                "CH18_PURCHASE_MATCH_RATE_LOW",
+                "CH18_PIXEL_HELPER_SPOT_CHECK_FAILED",
+                "CH18_SUPPLEMENTAL_FEED_MISSING",
+                "CH18_CUSTOM_LABELS_INCOMPLETE",
+                "CH18_SCALE_PRODUCT_SET_MISSING",
+                "CH18_OOS_LOW_STOCK_NOT_EXCLUDED",
+                "CH18_LOW_MARGIN_SPEND_BLEED",
+                "CH18_OOS_LOW_STOCK_BLEED",
+                "CH18_COLD_ADVANTAGE_CATALOG_DISABLED",
+                "CH18_COLD_PROMOTED_SET_NOT_HIGH_MARGIN",
+                "CH18_ZERO_PRICE_OR_BROKEN_CARD_DETECTED",
+                "CH18_CROP_TO_FILL_CUTOFF_RISK",
+                "CH18_OVERLAY_OBSTRUCTS_PRODUCT",
+                "CH18_BLANK_DISCOUNT_BADGE_LEAK",
+            )
+            if ch18_report.scaling_blocked and not ch18_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH18_CATALOG_DPA: Scaling blocked by catalog & DPA guardrail"
+                )
+            for idx, item in enumerate(ch18_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch18_report.scaling_blocked or any(k in upper_item for k in _ch18_block_keywords):
+                    extra_blockers.append(f"CH18_CATALOG_DPA: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH18_T{idx:02d}_CATALOG_DPA",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch18 Catalog & DPA Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "CATALOG_DPA_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1273,6 +1329,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 17 Multi-Business Model Audit failed: {len(ch17_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch17_report.warnings)
+        if ch18_report is not None:
+            out["chapter18_catalog_dpa_audit"] = ch18_report.model_dump(mode="json")
+            if not ch18_report.overall_passed:
+                warnings.append(
+                    f"Chapter 18 Catalog & DPA Audit failed: {len(ch18_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch18_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
