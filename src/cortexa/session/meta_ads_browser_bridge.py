@@ -49,6 +49,11 @@ from cortexa.session.chapter6_creative_auditor import (
     Chapter6CreativeInput,
     Chapter6CreativeReport,
 )
+from cortexa.session.chapter7_budget_scaling_auditor import (
+    Chapter7BudgetScalingAuditor,
+    Chapter7BudgetScalingInput,
+    Chapter7BudgetScalingReport,
+)
 from cortexa.session.live_pixel_dedup_auditor import (
     CapiDedupMismatch,
     CapiEventRecord,
@@ -664,6 +669,13 @@ class MetaAdsBrowserBridge:
     ) -> Chapter6CreativeReport:
         """Run Chapter 6 Creative Fatigue, Sandbox, Diversity, Graduation & Performance audit."""
         return Chapter6CreativeAuditor().run_audit(inp)
+
+    @staticmethod
+    def audit_chapter7_budget_scaling(
+        inp: Chapter7BudgetScalingInput,
+    ) -> Chapter7BudgetScalingReport:
+        """Run Chapter 7 Vertical/Horizontal Scaling, Saturation, CBO/ABO & Danger Zone audit."""
+        return Chapter7BudgetScalingAuditor().run_audit(inp)
 
     @staticmethod
     async def collect_chapter1_telemetry(

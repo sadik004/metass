@@ -49,6 +49,10 @@ from cortexa.session.chapter6_creative_auditor import (
     Chapter6CreativeAuditor,
     Chapter6CreativeInput,
 )
+from cortexa.session.chapter7_budget_scaling_auditor import (
+    Chapter7BudgetScalingAuditor,
+    Chapter7BudgetScalingInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -133,6 +137,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "bidding_telemetry": {"type": "object"},
                 "structure_telemetry": {"type": "object"},
                 "creative_telemetry": {"type": "object"},
+                "budget_scaling_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -302,7 +307,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..6})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..7})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -515,6 +520,14 @@ class MetaHospitalMcpRouter:
                 Chapter6CreativeInput.model_validate(creative_payload)
             )
 
+        ch7_report = None
+        raw_scaling = args.get("budget_scaling_telemetry")
+        if isinstance(raw_scaling, Mapping):
+            scaling_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_scaling)}
+            ch7_report = Chapter7BudgetScalingAuditor().run_audit(
+                Chapter7BudgetScalingInput.model_validate(scaling_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -553,6 +566,44 @@ class MetaHospitalMcpRouter:
                         target_id=act_id_str,
                         summary=f"Ch6 Creative Fix: {item[:120]}",
                         parameters={"status": "PAUSED"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+        if ch7_report is not None and (not ch7_report.overall_passed or ch7_report.scaling_blocked):
+            _ch7_block_keywords = (
+                "SATURATION",
+                "BUDGET_SHOCK",
+                "PULLBACK",
+                "DUMB DUPLICATION",
+                "GATE 1",
+                "GATE 4",
+                "GATE 5",
+                "COOLDOWN",
+                "SLASH",
+                "CANNIBALIZATION",
+                "THROTTLE",
+            )
+            for idx, item in enumerate(ch7_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch7_report.scaling_blocked or any(k in upper_item for k in _ch7_block_keywords):
+                    extra_blockers.append(f"CH7_SCALING: {item[:80]}")
+                is_pullback = "PULLBACK" in upper_item
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH7_T{idx:02d}_{'PULLBACK' if is_pullback else 'SCALING'}",
+                        action_type=TreatmentActionType.SCALE_BUDGET_OR_BID,
+                        tier=(
+                            TreatmentTier.TIER_1_REPAIR
+                            if is_pullback
+                            else TreatmentTier.TIER_2_STAGED_PAUSED
+                        ),
+                        target_id=act_id_str,
+                        summary=f"Ch7 Budget Scaling Fix: {item[:120]}",
+                        parameters={
+                            "status": "PAUSED",
+                            "protocol": "MIDNIGHT_PULLBACK" if is_pullback else "SCALING_GUARDRAIL",
+                        },
                         default_status="PAUSED",
                         requires_hitl_approval=True,
                     )
@@ -627,6 +678,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 6 Creative Audit failed: {len(ch6_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch6_report.warnings)
+        if ch7_report is not None:
+            out["chapter7_budget_scaling_audit"] = ch7_report.model_dump(mode="json")
+            if not ch7_report.overall_passed:
+                warnings.append(
+                    f"Chapter 7 Budget Scaling Audit failed: {len(ch7_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch7_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
