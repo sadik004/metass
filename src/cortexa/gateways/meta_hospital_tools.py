@@ -113,6 +113,10 @@ from cortexa.session.chapter22_peak_season_multimarket_api_auditor import (
     Chapter22PeakSeasonMultimarketApiAuditor,
     Chapter22PeakSeasonMultimarketApiInput,
 )
+from cortexa.session.chapter23_modern_ai_attribution_creative_auditor import (
+    Chapter23ModernAiAttributionCreativeAuditor,
+    Chapter23ModernAiAttributionCreativeInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -213,6 +217,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "creative_ops_whitelisting_safety_telemetry": {"type": "object"},
                 "governance_cfs_privacy_billing_telemetry": {"type": "object"},
                 "peak_season_multimarket_api_telemetry": {"type": "object"},
+                "modern_ai_attribution_creative_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -382,7 +387,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..22})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..23})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -721,6 +726,14 @@ class MetaHospitalMcpRouter:
             ch22_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch22)}
             ch22_report = Chapter22PeakSeasonMultimarketApiAuditor().run_audit(
                 Chapter22PeakSeasonMultimarketApiInput.model_validate(ch22_payload)
+            )
+
+        ch23_report = None
+        raw_ch23 = args.get("modern_ai_attribution_creative_telemetry")
+        if isinstance(raw_ch23, Mapping):
+            ch23_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch23)}
+            ch23_report = Chapter23ModernAiAttributionCreativeAuditor().run_audit(
+                Chapter23ModernAiAttributionCreativeInput.model_validate(ch23_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1398,6 +1411,45 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch23_report is not None and (not ch23_report.overall_passed or ch23_report.scaling_blocked):
+            _ch23_block_keywords = (
+                "CH23_ATTRIBUTION_LEAD_ALL_CONVERSIONS_INFLATION",
+                "CH23_ATTRIBUTION_PURCHASE_FIRST_CONVERSION_UNDERCOUNT",
+                "CH23_VBL_SEPARATE_ADSETS_LIQUIDITY_FRAGMENTED",
+                "CH23_VALUE_RULE_INVALID_FOR_SPECIAL_AD_CATEGORY",
+                "CH23_VBL_SEED_MISSING_NET_LTV_OR_CM2",
+                "CH23_ANDROMEDA_PAC_BREAKS_SCALING_POST_ID",
+                "CH23_REELS_SAFE_ZONE_VIOLATION",
+                "CH23_GENAI_IMAGE_BACKGROUND_ENABLED",
+                "CH23_GENAI_TEXT_COPY_SWAP_ENABLED",
+                "CH23_OPPORTUNITY_SCORE_AUTO_APPLY_ALL_TRAP",
+                "CH23_ROUTING_PROMO_CODE_CHECKOUT_UNVERIFIED",
+                "CH23_RESERVATION_INVALID_OBJECTIVE",
+                "CH23_RESERVATION_AUDIENCE_BELOW_200K",
+                "CH23_RESERVATION_SEQUENCING_REQUIRES_RESERVATION_BUYING",
+                "CH23_AD_LIBRARY_VERBATIM_COPY_VIOLATION",
+            )
+            if ch23_report.scaling_blocked and not ch23_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH23_MODERN_AI_ATTRIBUTION_CREATIVE: Scaling blocked by modern AI, attribution, GenAI, or creative guardrail"
+                )
+            for idx, item in enumerate(ch23_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch23_report.scaling_blocked or any(k in upper_item for k in _ch23_block_keywords):
+                    extra_blockers.append(f"CH23_MODERN_AI_ATTRIBUTION_CREATIVE: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH23_T{idx:02d}_MODERN_AI_ATTRIBUTION_CREATIVE",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch23 Modern AI / Attribution / Creative Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "MODERN_AI_ATTRIBUTION_CREATIVE_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1579,6 +1631,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 22 Peak Season, Multi-Market, Marketing API & Crisis Audit failed: {len(ch22_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch22_report.warnings)
+        if ch23_report is not None:
+            out["chapter23_modern_ai_attribution_creative_audit"] = ch23_report.model_dump(mode="json")
+            if not ch23_report.overall_passed:
+                warnings.append(
+                    f"Chapter 23 Modern Meta AI, Attribution & Creative Audit failed: {len(ch23_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch23_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
