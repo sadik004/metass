@@ -81,6 +81,10 @@ from cortexa.session.chapter14_annual_growth_blueprint_auditor import (
     Chapter14AnnualGrowthBlueprintAuditor,
     Chapter14AnnualGrowthBlueprintInput,
 )
+from cortexa.session.chapter15_sgtm_datalayer_dedup_auditor import (
+    Chapter15SgtmDatalayerDedupAuditor,
+    Chapter15SgtmDatalayerDedupInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -173,6 +177,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "offer_copy_cro_telemetry": {"type": "object"},
                 "automation_velocity_telemetry": {"type": "object"},
                 "annual_growth_blueprint_telemetry": {"type": "object"},
+                "sgtm_datalayer_dedup_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -342,7 +347,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..14})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..15})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -617,6 +622,14 @@ class MetaHospitalMcpRouter:
             ch14_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch14)}
             ch14_report = Chapter14AnnualGrowthBlueprintAuditor().run_audit(
                 Chapter14AnnualGrowthBlueprintInput.model_validate(ch14_payload)
+            )
+
+        ch15_report = None
+        raw_ch15 = args.get("sgtm_datalayer_dedup_telemetry")
+        if isinstance(raw_ch15, Mapping):
+            ch15_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch15)}
+            ch15_report = Chapter15SgtmDatalayerDedupAuditor().run_audit(
+                Chapter15SgtmDatalayerDedupInput.model_validate(ch15_payload)
             )
 
         extra_blockers: List[str] = []
@@ -925,6 +938,54 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch15_report is not None and (not ch15_report.overall_passed or ch15_report.scaling_blocked):
+            _ch15_block_keywords = (
+                "INFRA_THIRD_PARTY_DOMAIN_LEAK",
+                "INFRA_ADBLOCKER_SUBDOMAIN_KEYWORD",
+                "INFRA_CLOUDFLARE_PROXY_ENABLED",
+                "INFRA_HEALTH_CHECK_FAILED",
+                "DATALAYER_NON_NUMERIC_VALUE",
+                "DATALAYER_INVALID_CURRENCY_CODE",
+                "DATALAYER_MISSING_CONTENT_IDS",
+                "DATALAYER_CATALOG_ID_MISMATCH",
+                "DATALAYER_USER_DATA_UNDEFINED_OR_MISSING",
+                "DATALAYER_MISSING_EVENT_ID",
+                "DATALAYER_INVALID_CONTENT_TYPE",
+                "PII_DOUBLE_HASHING_BUG",
+                "PII_UNHASHED_OUTGOING_CAPI",
+                "DEDUP_EVENT_ID_MISMATCH",
+                "DEDUP_EVENT_NAME_MISMATCH_OR_CASE",
+                "DEDUP_PURCHASE_NON_DETERMINISTIC_ID",
+                "DEDUP_DOUBLE_COUNTING_DETECTED",
+                "DEDUP_CRITICAL_LOW_COVERAGE",
+                "PREVIEW_REQUEST_NOT_CLAIMED",
+                "PREVIEW_CAPI_TAG_FAILED",
+                "PREVIEW_INCOMPLETE_EVENT_DATA",
+                "PREVIEW_OUTGOING_HTTP_ERROR",
+                "PREVIEW_PROD_TEST_EVENT_CODE_LEAK",
+                "PREVIEW_CONTAINERS_UNPUBLISHED",
+            )
+            if ch15_report.scaling_blocked and not ch15_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH15_SGTM_DEDUP: Scaling blocked by sGTM/DataLayer/Dedup guardrail"
+                )
+            for idx, item in enumerate(ch15_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch15_report.scaling_blocked or any(k in upper_item for k in _ch15_block_keywords):
+                    extra_blockers.append(f"CH15_SGTM_DEDUP: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH15_T{idx:02d}_SGTM_DEDUP",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch15 sGTM/DataLayer/Dedup Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "SGTM_DATALAYER_DEDUP_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1050,6 +1111,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 14 Annual Growth Blueprint Audit failed: {len(ch14_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch14_report.warnings)
+        if ch15_report is not None:
+            out["chapter15_sgtm_datalayer_dedup_audit"] = ch15_report.model_dump(mode="json")
+            if not ch15_report.overall_passed:
+                warnings.append(
+                    f"Chapter 15 sGTM/DataLayer/Dedup Audit failed: {len(ch15_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch15_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
