@@ -109,6 +109,10 @@ from cortexa.session.chapter21_governance_cfs_privacy_billing_auditor import (
     Chapter21GovernanceCfsPrivacyBillingAuditor,
     Chapter21GovernanceCfsPrivacyBillingInput,
 )
+from cortexa.session.chapter22_peak_season_multimarket_api_auditor import (
+    Chapter22PeakSeasonMultimarketApiAuditor,
+    Chapter22PeakSeasonMultimarketApiInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -208,6 +212,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "unit_economics_cod_incrementality_telemetry": {"type": "object"},
                 "creative_ops_whitelisting_safety_telemetry": {"type": "object"},
                 "governance_cfs_privacy_billing_telemetry": {"type": "object"},
+                "peak_season_multimarket_api_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -377,7 +382,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..21})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..22})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -708,6 +713,14 @@ class MetaHospitalMcpRouter:
             ch21_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch21)}
             ch21_report = Chapter21GovernanceCfsPrivacyBillingAuditor().run_audit(
                 Chapter21GovernanceCfsPrivacyBillingInput.model_validate(ch21_payload)
+            )
+
+        ch22_report = None
+        raw_ch22 = args.get("peak_season_multimarket_api_telemetry")
+        if isinstance(raw_ch22, Mapping):
+            ch22_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch22)}
+            ch22_report = Chapter22PeakSeasonMultimarketApiAuditor().run_audit(
+                Chapter22PeakSeasonMultimarketApiInput.model_validate(ch22_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1343,6 +1356,48 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch22_report is not None and (not ch22_report.overall_passed or ch22_report.scaling_blocked):
+            _ch22_block_keywords = (
+                "CH22_PEAK_SUDDEN_BUDGET_SPIKE_LEARNING_RESET",
+                "CH22_PEAK_BUDGET_SCHEDULING_MISSING",
+                "CH22_PEAK_ADS_NOT_PREAPPROVED_48H",
+                "CH22_PEAK_BID_CAP_NOT_RELAXED",
+                "CH22_PEAK_PACING_MONITORING_STALE",
+                "CH22_MULTIMARKET_TIER_MIXED_IN_ADSET",
+                "CH22_MULTIMARKET_USA_NOT_STANDALONE",
+                "CH22_MULTIMARKET_SPEND_SKEW_DOMINANCE",
+                "CH22_MULTIMARKET_CAPI_CURRENCY_MISMATCH",
+                "CH22_MULTIMARKET_LANGUAGE_TEXT_TRUNCATED",
+                "CH22_API_SYSTEM_USER_TOKEN_MISSING",
+                "CH22_API_REQUIRED_SCOPES_MISSING",
+                "CH22_API_LOW_INVENTORY_ADS_STILL_ACTIVE",
+                "CH22_API_RATE_LIMIT_POLL_TOO_FAST",
+                "CH22_CRISIS_SITE_BROKEN_ADS_STILL_ACTIVE",
+                "CH22_CRISIS_FLAGGED_URL_ADS_ACTIVE",
+                "CH22_CRISIS_UNRESOLVED_ACTIVE_BLEED",
+                "CH22_CRISIS_POST_MORTEM_GUARDRAIL_MISSING",
+            )
+            if ch22_report.scaling_blocked and not ch22_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH22_PEAK_MULTIMARKET_API_CRISIS: Scaling blocked by peak season, multi-market, API automation, or crisis guardrail"
+                )
+            for idx, item in enumerate(ch22_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch22_report.scaling_blocked or any(k in upper_item for k in _ch22_block_keywords):
+                    extra_blockers.append(f"CH22_PEAK_MULTIMARKET_API_CRISIS: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH22_T{idx:02d}_PEAK_MULTIMARKET_API_CRISIS",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch22 Peak / Multi-Market / API / Crisis Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "PEAK_MULTIMARKET_API_CRISIS_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1517,6 +1572,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 21 Governance, CFS, Privacy/LDU & Billing Audit failed: {len(ch21_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch21_report.warnings)
+        if ch22_report is not None:
+            out["chapter22_peak_season_multimarket_api_audit"] = ch22_report.model_dump(mode="json")
+            if not ch22_report.overall_passed:
+                warnings.append(
+                    f"Chapter 22 Peak Season, Multi-Market, Marketing API & Crisis Audit failed: {len(ch22_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch22_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
