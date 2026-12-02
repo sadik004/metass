@@ -57,6 +57,10 @@ from cortexa.session.chapter8_incrementality_mer_auditor import (
     Chapter8IncrementalityMerAuditor,
     Chapter8IncrementalityMerInput,
 )
+from cortexa.session.chapter9_ops_dashboard_auditor import (
+    Chapter9OpsDashboardAuditor,
+    Chapter9OpsDashboardInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -143,6 +147,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "creative_telemetry": {"type": "object"},
                 "budget_scaling_telemetry": {"type": "object"},
                 "incrementality_mer_telemetry": {"type": "object"},
+                "ops_dashboard_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -312,7 +317,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..8})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..9})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -541,6 +546,14 @@ class MetaHospitalMcpRouter:
                 Chapter8IncrementalityMerInput.model_validate(inc_mer_payload)
             )
 
+        ch9_report = None
+        raw_ops = args.get("ops_dashboard_telemetry")
+        if isinstance(raw_ops, Mapping):
+            ops_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ops)}
+            ch9_report = Chapter9OpsDashboardAuditor().run_audit(
+                Chapter9OpsDashboardInput.model_validate(ops_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -659,6 +672,34 @@ class MetaHospitalMcpRouter:
                         requires_hitl_approval=True,
                     )
                 )
+        if ch9_report is not None and (not ch9_report.overall_passed or ch9_report.scaling_blocked):
+            _ch9_block_keywords = (
+                "PAYMENT",
+                "BILLING",
+                "PIXEL",
+                "SIGNAL DROP",
+                "RUNAWAY",
+                "OUTAGE",
+                "SCORECARD CRITICAL",
+                "BLEEDING AD",
+                "OVER-OPTIMIZING",
+            )
+            for idx, item in enumerate(ch9_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch9_report.scaling_blocked or any(k in upper_item for k in _ch9_block_keywords):
+                    extra_blockers.append(f"CH9_OPS_AUDIT: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH9_T{idx:02d}_OPS_AUDIT",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch9 Ops/Audit Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "OPS_DASHBOARD_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
 
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
@@ -743,6 +784,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 8 Incrementality & MER Audit failed: {len(ch8_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch8_report.warnings)
+        if ch9_report is not None:
+            out["chapter9_ops_dashboard_audit"] = ch9_report.model_dump(mode="json")
+            if not ch9_report.overall_passed:
+                warnings.append(
+                    f"Chapter 9 Ops & Dashboard Audit failed: {len(ch9_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch9_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
