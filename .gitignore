@@ -1,0 +1,31 @@
+# Python / test caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local runtime state & databases
+*.db
+*.sqlite
+*.sqlite3
+.aci/
+
+# Scratch, research extracts, and Web Gemini transcripts
+_gemini_*
+_ch*_extract.txt
+_live_*
+_real_*
+_stress_test_*
+_syl_*
+_user_doc_check.txt
+_learned_skills/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,700 @@
+# File: E:\Cortexa\src\cortexa\gateways\meta_hospital_tools.py
+"""L2 MCP Boundary exposing the 5 coarse-grained 'metas' (Meta Hospital) JSON-RPC 2.0 tools.
+
+Designed for CORTEXA_MCP_PROFILE=metas (and direct tools/call dispatch under core) without
+breaching Cortexa's core_chars <= 9500 schema budget.
+
+Tools exposed:
+1. meta_hospital_diagnose      - Phase 1 read-only Health Report + 3-Tier Treatment Plan
+2. meta_hospital_treat         - Phase 2 5-Gate Fail-Closed executor (status="PAUSED" default)
+3. meta_capi_dispatch_safe     - Web + CRM CAPI SHA-256 normalizer & 48h event_id deduplicator
+4. meta_ad_library_xray        - v27.0 /ads_archive query + EU/UK coverage-gap escalation hint
+5. meta_run_econometrics_colab - Hosted Colab MCP (Robyn MMM / GeoLift / EWMA-CUSUM) runner
+"""
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+import json
+import logging
+import os
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+
+from cortexa.brain.catalog_auction_auditor import SkuTelemetry
+from cortexa.brain.meta_hospital_engine import (
+    CatalogAuditInput,
+    CreativeAuditInput,
+    DiagnosisInput,
+    MetaHospitalEngine,
+    NcacAuditInput,
+    OverlapAuditInput,
+)
+from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor, SignalTelemetryInput
+from cortexa.session.chapter2_attribution_auditor import (
+    Chapter2AttributionAuditor,
+    Chapter2AttributionInput,
+)
+from cortexa.session.chapter3_auction_auditor import (
+    Chapter3AuctionAuditor,
+    Chapter3AuctionInput,
+)
+from cortexa.session.chapter4_bidding_pacing_auditor import (
+    Chapter4BiddingPacingAuditor,
+    Chapter4BiddingPacingInput,
+)
+from cortexa.session.chapter5_consolidation_auditor import (
+    Chapter5StructureAuditor,
+    Chapter5StructureInput,
+)
+from cortexa.session.chapter6_creative_auditor import (
+    Chapter6CreativeAuditor,
+    Chapter6CreativeInput,
+)
+from cortexa.contracts.meta_ads_models import (
+    BidStrategy,
+    BudgetScheduleSpecDTO,
+    CapiCustomDataDTO,
+    CapiDispatchRequestDTO,
+    CapiDispatchResultDTO,
+    CapiEventDTO,
+    CapiUserDataDTO,
+    ColabJobType,
+    CrmCapiLeadEventDTO,
+    CrmLeadStage,
+    HospitalDiagnosisDTO,
+    OutcomeSalesResultDTO,
+    OutcomeSalesSpecDTO,
+)
+from cortexa.contracts.sanitized_logger import SanitizedLogFormatter
+from cortexa.gateways.colab_bridge import ColabEconometricsBridge, ColabMcpError
+from cortexa.gateways.meta_capi import (
+    DeferredQueueProtocol,
+    MetaApiError,
+    MetaCampaignGateway,
+    MetaCapiDispatcher,
+    MetaGraphV27Client,
+)
+
+
+_logger = logging.getLogger(__name__)
+_SANITIZER = SanitizedLogFormatter(tag_mode=True)
+
+_EU_UK_ISO_CODES: FrozenSet[str] = frozenset(
+    {
+        "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU",
+        "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES",
+        "SE", "GB", "UK",
+    }
+)
+
+METAS_TOOL_NAMES: FrozenSet[str] = frozenset(
+    {
+        "meta_hospital_diagnose",
+        "meta_hospital_treat",
+        "meta_capi_dispatch_safe",
+        "meta_ad_library_xray",
+        "meta_run_econometrics_colab",
+    }
+)
+
+# Ultra-slim MCP schemas for CORTEXA_MCP_PROFILE=metas
+METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
+    {
+        "name": "meta_hospital_diagnose",
+        "description": "Phase 1 Meta Hospital diagnosis: CM2/MER/POAS, Creative Hook/Hold/CFS, NCAC/Stat-Sig, Catalog BCG, Overlap & 3-Tier Treatment Plan.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ad_account_id": {"type": "string"},
+                "total_spend": {"type": "string"},
+                "total_revenue": {"type": "string"},
+                "total_orders": {"type": "integer"},
+                "cogs_per_order": {"type": "string"},
+                "shipping_and_fees_per_order": {"type": "string", "default": "0"},
+                "emq_score": {"type": "string"},
+                "dedup_rate_pct": {"type": "string"},
+                "cfs_score": {"type": "string"},
+                "max_buc_pct": {"type": "string", "default": "0"},
+                "creatives": {"type": "array"},
+                "ncac_campaigns": {"type": "array"},
+                "catalogs": {"type": "array"},
+                "overlap_pairs": {"type": "array"},
+                "signal_telemetry": {"type": "object"},
+                "attribution_telemetry": {"type": "object"},
+                "auction_telemetry": {"type": "object"},
+                "bidding_telemetry": {"type": "object"},
+                "structure_telemetry": {"type": "object"},
+                "creative_telemetry": {"type": "object"},
+            },
+            "required": [
+                "ad_account_id", "total_spend", "total_revenue", "total_orders",
+                "cogs_per_order", "emq_score", "dedup_rate_pct", "cfs_score",
+            ],
+        },
+    },
+    {
+        "name": "meta_hospital_treat",
+        "description": "Phase 2 Meta Hospital executor: enforces 3-Tier 5-Gate Fail-Closed Verifier, PAUSED defaults & Saga rollback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ad_account_id": {"type": "string"},
+                "approved_action_ids": {"type": "array", "items": {"type": "string"}},
+                "hitl_approved": {"type": "boolean", "default": False},
+                "has_prod_test_event_code": {"type": "boolean", "default": False},
+                "uses_deprecated_view_window": {"type": "boolean", "default": False},
+                "last_mutation_epoch": {"type": "integer"},
+                "campaign_specs": {"type": "object"},
+                "budget_schedules": {"type": "object"},
+            },
+            "required": ["ad_account_id", "approved_action_ids"],
+        },
+    },
+    {
+        "name": "meta_capi_dispatch_safe",
+        "description": "Dispatch Web or CRM (MQL/SQL/Won) CAPI v27.0 events with SHA-256 PII normalization, unhashed fbc/fbp/lead_id & 48h event_id dedup.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["web", "crm"], "default": "web"},
+                "pixel_id": {"type": "string"},
+                "is_production": {"type": "boolean", "default": True},
+                "test_event_code": {"type": "string"},
+                "events": {"type": "array"},
+                "crm_event": {"type": "object"},
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "meta_ad_library_xray",
+        "description": "Query v27.0 /ads_archive with explicit fields and flag non-EU/UK commercial coverage gaps for Mode A stealth fallback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ad_reached_countries": {"type": "array", "items": {"type": "string"}},
+                "ad_type": {"type": "string", "default": "ALL"},
+                "ad_active_status": {"type": "string", "default": "ACTIVE"},
+                "search_terms": {"type": "string"},
+                "search_page_ids": {"type": "array", "items": {"type": "string"}},
+                "limit": {"type": "integer", "default": 25},
+            },
+            "required": ["ad_reached_countries"],
+        },
+    },
+    {
+        "name": "meta_run_econometrics_colab",
+        "description": "Run Robyn MMM, GeoLift incrementality, or EWMA/CUSUM backtests on Colab MCP (<300s cell, guaranteed delete_runtime).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_type": {
+                    "type": "string",
+                    "enum": ["ROBYN_MMM", "GEOLIFT_INCREMENTALITY", "EWMA_CUSUM_BACKTEST"],
+                },
+                "dataset": {"type": "object"},
+                "always_delete_runtime": {"type": "boolean", "default": True},
+            },
+            "required": ["job_type", "dataset"],
+        },
+    },
+]
+
+
+def _dec(raw: Any, default: str = "0") -> Decimal:
+    val = default if raw is None or raw == "" else str(raw).strip()
+    try:
+        d = Decimal(val)
+    except InvalidOperation as exc:
+        raise ValueError(f"Invalid Decimal input: {raw!r}") from exc
+    if not d.is_finite():
+        raise ValueError(f"Non-finite Decimal input: {raw!r}")
+    return d
+
+
+class MetaAdsExecutionAdapter:
+    """Composite L2 adapter satisfying MetaExecutionGatewayProtocol for MetaHospitalEngine."""
+
+    def __init__(self, campaign_gw: MetaCampaignGateway, capi_dispatcher: MetaCapiDispatcher) -> None:
+        self._campaign = campaign_gw
+        self._capi = capi_dispatcher
+
+    def pause_object(self, object_id: str) -> Dict[str, Any]:
+        return self._campaign.pause_object(object_id)
+
+    def create_outcome_sales_campaign(
+        self,
+        spec: OutcomeSalesSpecDTO,
+        *,
+        gross_margin_ratio: Optional[Decimal] = None,
+    ) -> OutcomeSalesResultDTO:
+        return self._campaign.create_outcome_sales_campaign(spec, gross_margin_ratio=gross_margin_ratio)
+
+    def attach_budget_schedule(self, spec: BudgetScheduleSpecDTO) -> BudgetScheduleSpecDTO:
+        return self._campaign.attach_budget_schedule(spec)
+
+    def dispatch_web_events(self, req: CapiDispatchRequestDTO) -> CapiDispatchResultDTO:
+        return self._capi.dispatch_web_events(req)
+
+    def dispatch_crm_lead_event(self, ev: CrmCapiLeadEventDTO) -> CapiDispatchResultDTO:
+        return self._capi.dispatch_crm_lead_event(ev)
+
+
+class MetaHospitalMcpRouter:
+    """JSON-RPC 2.0 router for the 5 'metas' tools inside CortexaMCPServer."""
+
+    def __init__(
+        self,
+        *,
+        meta_access_token: Optional[str] = None,
+        meta_base_url: str = MetaGraphV27Client.DEFAULT_BASE_URL,
+        colab_oauth_token: Optional[str] = None,
+        colab_quota_project: Optional[str] = None,
+        colab_base_url: str = ColabEconometricsBridge.DEFAULT_MCP_URL,
+        task_queue: Optional[DeferredQueueProtocol] = None,
+        sleeper: Optional[Callable[[float], None]] = None,
+        engine: Optional[MetaHospitalEngine] = None,
+    ) -> None:
+        self._meta_token = meta_access_token or os.environ.get("META_ACCESS_TOKEN", "")
+        self._meta_base_url = meta_base_url
+        self._colab_token = colab_oauth_token or os.environ.get("COLAB_OAUTH_TOKEN", "")
+        self._colab_project = colab_quota_project or os.environ.get("COLAB_QUOTA_PROJECT", "")
+        self._colab_base_url = colab_base_url
+        self._task_queue = task_queue
+        self._sleeper = sleeper
+        self._engine = engine or MetaHospitalEngine()
+
+        self._client: Optional[MetaGraphV27Client] = None
+        self._capi: Optional[MetaCapiDispatcher] = None
+        self._campaign_gw: Optional[MetaCampaignGateway] = None
+        self._colab: Optional[ColabEconometricsBridge] = None
+        self._diagnoses: Dict[str, HospitalDiagnosisDTO] = {}
+
+    def _get_meta_stack(self) -> Tuple[MetaGraphV27Client, MetaCapiDispatcher, MetaCampaignGateway]:
+        if self._client is None:
+            if not self._meta_token.strip():
+                raise ValueError("META_ACCESS_TOKEN is not configured")
+            kwargs: Dict[str, Any] = {"base_url": self._meta_base_url}
+            if self._sleeper is not None:
+                kwargs["sleeper"] = self._sleeper
+            self._client = MetaGraphV27Client(self._meta_token, **kwargs)
+            self._capi = MetaCapiDispatcher(self._client, task_queue=self._task_queue)
+            self._campaign_gw = MetaCampaignGateway(self._client)
+        assert self._capi is not None and self._campaign_gw is not None
+        return self._client, self._capi, self._campaign_gw
+
+    def _get_colab_bridge(self) -> ColabEconometricsBridge:
+        if self._colab is None:
+            self._colab = ColabEconometricsBridge(
+                oauth_access_token=self._colab_token,
+                quota_project_id=self._colab_project,
+                base_url=self._colab_base_url,
+            )
+        return self._colab
+
+    @staticmethod
+    def format_mcp_text_result(payload: Mapping[str, Any], *, is_error: bool = False) -> Dict[str, Any]:
+        """Return an MCP-compliant content block matching CortexaMCPServer._text_result."""
+        raw = json.dumps(payload, ensure_ascii=False)
+        safe = _SANITIZER.sanitize_message(raw)
+        return {"content": [{"type": "text", "text": safe}], "isError": is_error}
+
+    def handle_tool_call(self, name: str, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+        """Dispatch any of the 5 metas MCP tools and return a structured JSON-RPC response dict."""
+        handlers: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = {
+            "meta_hospital_diagnose": self._handle_diagnose,
+            "meta_hospital_treat": self._handle_treat,
+            "meta_capi_dispatch_safe": self._handle_capi_dispatch,
+            "meta_ad_library_xray": self._handle_ad_library_xray,
+            "meta_run_econometrics_colab": self._handle_colab_econometrics,
+        }
+        handler = handlers.get(name)
+        if handler is None:
+            return {
+                "ok": False,
+                "tool": name,
+                "error": f"Unknown metas tool: {name}",
+                "warnings": [],
+            }
+        try:
+            data, warnings = handler(arguments)
+            return {"ok": True, "tool": name, "data": data, "warnings": warnings}
+        except (ValueError, KeyError, TypeError, MetaApiError, ColabMcpError) as exc:
+            _logger.warning("Metas MCP tool %s failed: %s", name, exc)
+            return {
+                "ok": False,
+                "tool": name,
+                "error": _SANITIZER.sanitize_message(str(exc)),
+                "warnings": [f"{name} aborted cleanly"],
+            }
+
+    def _handle_diagnose(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        creatives = tuple(
+            CreativeAuditInput(
+                ad_id=str(c["ad_id"]),
+                ad_name=str(c.get("ad_name", c["ad_id"])),
+                impressions=int(c["impressions"]),
+                video_3s_views=int(c.get("video_3s_views", 0)),
+                thruplay_views=int(c.get("thruplay_views", 0)),
+                link_clicks=int(c.get("link_clicks", 0)),
+                spend=_dec(c.get("spend", "0")),
+                frequency_7d=_dec(c.get("frequency_7d", "0")),
+                is_retargeting=bool(c.get("is_retargeting", False)),
+                prior_ctr_pct=_dec(c["prior_ctr_pct"]) if c.get("prior_ctr_pct") is not None else None,
+            )
+            for c in (args.get("creatives") or ())
+        )
+        ncac_campaigns = tuple(
+            NcacAuditInput(
+                campaign_id=str(n["campaign_id"]),
+                total_spend=_dec(n["total_spend"]),
+                new_customer_orders=int(n["new_customer_orders"]),
+                returning_customer_orders=int(n["returning_customer_orders"]),
+                new_customer_revenue=_dec(n["new_customer_revenue"]),
+                returning_customer_revenue=_dec(n["returning_customer_revenue"]),
+                control_conversions=int(n["control_conversions"]),
+                control_trials=int(n["control_trials"]),
+                variant_conversions=int(n["variant_conversions"]),
+                variant_trials=int(n["variant_trials"]),
+            )
+            for n in (args.get("ncac_campaigns") or ())
+        )
+        catalogs = tuple(
+            CatalogAuditInput(
+                catalog_id=str(cat["catalog_id"]),
+                label_slot=str(cat.get("label_slot", "custom_label_0")),
+                curated_product_set_id=cat.get("curated_product_set_id"),
+                skus=tuple(
+                    SkuTelemetry(
+                        sku_id=str(s["sku_id"]),
+                        in_stock=bool(s.get("in_stock", True)),
+                        catalog_matched=bool(s.get("catalog_matched", True)),
+                        spend=_dec(s.get("spend", "0")),
+                        revenue=_dec(s.get("revenue", "0")),
+                        cm2_margin_ratio=_dec(s.get("cm2_margin_ratio", "0")),
+                        impressions=int(s.get("impressions", 0)),
+                        conversions=int(s.get("conversions", 0)),
+                    )
+                    for s in (cat.get("skus") or ())
+                ),
+            )
+            for cat in (args.get("catalogs") or ())
+        )
+        overlap_pairs = tuple(
+            OverlapAuditInput(
+                adset_a_id=str(ov["adset_a_id"]),
+                adset_b_id=str(ov["adset_b_id"]),
+                overlap_rate_pct=_dec(ov["overlap_rate_pct"]),
+                adset_spends=tuple(_dec(x) for x in (ov.get("adset_spends") or ())),
+            )
+            for ov in (args.get("overlap_pairs") or ())
+        )
+
+        ch1_report = None
+        raw_sig = args.get("signal_telemetry")
+        if isinstance(raw_sig, Mapping):
+            ch1_report = Chapter1SignalAuditor().run_audit(
+                SignalTelemetryInput.model_validate(dict(raw_sig))
+            )
+
+        ch2_report = None
+        raw_attr = args.get("attribution_telemetry")
+        if isinstance(raw_attr, Mapping):
+            attr_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_attr)}
+            ch2_report = Chapter2AttributionAuditor().run_audit(
+                Chapter2AttributionInput.model_validate(attr_payload)
+            )
+
+        has_prod_test_code_leak = bool(args.get("has_prod_test_event_code", False)) or (
+            ch1_report is not None and bool(ch1_report.test_events_verification.prod_test_code_leak)
+        )
+        uses_deprecated_view = bool(args.get("uses_deprecated_view_window", False)) or (
+            ch2_report is not None and bool(ch2_report.attribution_window.deprecated_windows_detected)
+        )
+
+        inp = DiagnosisInput(
+            ad_account_id=str(args["ad_account_id"]),
+            total_spend=_dec(args["total_spend"]),
+            total_revenue=_dec(args["total_revenue"]),
+            total_orders=int(args["total_orders"]),
+            cogs_per_order=_dec(args["cogs_per_order"]),
+            shipping_and_fees_per_order=_dec(args.get("shipping_and_fees_per_order", "0")),
+            emq_score=_dec(args["emq_score"]),
+            dedup_rate_pct=_dec(args["dedup_rate_pct"]),
+            cfs_score=_dec(args["cfs_score"]),
+            max_buc_pct=_dec(args.get("max_buc_pct", "0")),
+            has_prod_test_event_code=has_prod_test_code_leak,
+            uses_deprecated_view_window=uses_deprecated_view,
+            creatives=creatives,
+            ncac_campaigns=ncac_campaigns,
+            catalogs=catalogs,
+            overlap_pairs=overlap_pairs,
+        )
+        report = self._engine.diagnose(inp)
+        self._diagnoses[report.ad_account_id] = report
+        warnings: List[str] = []
+        if report.five_gate_preview and report.five_gate_preview.failed_gates:
+            warnings.append(
+                f"Tier 3 scaling currently gated by: {', '.join(report.five_gate_preview.failed_gates)}"
+            )
+        out = report.to_dict()
+        if ch1_report is not None:
+            out["chapter1_signal_audit"] = ch1_report.model_dump(mode="json")
+            if not ch1_report.overall_passed:
+                warnings.append(
+                    f"Chapter 1 Signal Audit failed: {len(ch1_report.priority_fix_plan)} priority fix(es)."
+                )
+        if ch2_report is not None:
+            out["chapter2_attribution_audit"] = ch2_report.model_dump(mode="json")
+            if not ch2_report.overall_passed:
+                warnings.append(
+                    f"Chapter 2 Attribution Audit failed: {len(ch2_report.priority_fix_plan)} priority fix(es)."
+                )
+        raw_auc = args.get("auction_telemetry")
+        if isinstance(raw_auc, Mapping):
+            auc_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_auc)}
+            ch3_report = Chapter3AuctionAuditor().run_audit(
+                Chapter3AuctionInput.model_validate(auc_payload)
+            )
+            out["chapter3_auction_audit"] = ch3_report.model_dump(mode="json")
+            if not ch3_report.overall_passed:
+                warnings.append(
+                    f"Chapter 3 Auction Audit failed: {len(ch3_report.priority_fix_plan)} priority fix(es)."
+                )
+        raw_bid = args.get("bidding_telemetry")
+        if isinstance(raw_bid, Mapping):
+            bid_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_bid)}
+            ch4_report = Chapter4BiddingPacingAuditor().run_audit(
+                Chapter4BiddingPacingInput.model_validate(bid_payload)
+            )
+            out["chapter4_bidding_pacing_audit"] = ch4_report.model_dump(mode="json")
+            if not ch4_report.overall_passed:
+                warnings.append(
+                    f"Chapter 4 Bidding/Pacing Audit failed: {len(ch4_report.priority_fix_plan)} priority fix(es)."
+                )
+        raw_struct = args.get("structure_telemetry")
+        if isinstance(raw_struct, Mapping):
+            struct_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_struct)}
+            ch5_report = Chapter5StructureAuditor().run_audit(
+                Chapter5StructureInput.model_validate(struct_payload)
+            )
+            out["chapter5_structure_audit"] = ch5_report.model_dump(mode="json")
+            if not ch5_report.overall_passed:
+                warnings.append(
+                    f"Chapter 5 Structure Audit failed: {len(ch5_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch5_report.warnings)
+        raw_creative = args.get("creative_telemetry")
+        if isinstance(raw_creative, Mapping):
+            creative_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_creative)}
+            ch6_report = Chapter6CreativeAuditor().run_audit(
+                Chapter6CreativeInput.model_validate(creative_payload)
+            )
+            out["chapter6_creative_audit"] = ch6_report.model_dump(mode="json")
+            if not ch6_report.overall_passed:
+                warnings.append(
+                    f"Chapter 6 Creative Audit failed: {len(ch6_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch6_report.warnings)
+        return out, warnings
+
+    def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        ad_account_id = str(args["ad_account_id"])
+        diagnosis = self._diagnoses.get(ad_account_id)
+        if diagnosis is None:
+            raise ValueError(
+                f"No Phase 1 diagnosis cached for ad_account_id={ad_account_id!r}; run meta_hospital_diagnose first"
+            )
+
+        _, capi, camp_gw = self._get_meta_stack()
+        adapter = MetaAdsExecutionAdapter(camp_gw, capi)
+
+        parsed_specs: Dict[str, OutcomeSalesSpecDTO] = {}
+        for act_id, raw_spec in (args.get("campaign_specs") or {}).items():
+            parsed_specs[str(act_id)] = OutcomeSalesSpecDTO(
+                ad_account_id=str(raw_spec.get("ad_account_id", ad_account_id)),
+                campaign_name=str(raw_spec["campaign_name"]),
+                adset_name=str(raw_spec["adset_name"]),
+                pixel_id=str(raw_spec["pixel_id"]),
+                custom_event_type=str(raw_spec.get("custom_event_type", "PURCHASE")),
+                status=str(raw_spec.get("status", "PAUSED")),
+                confirm_active_spend=bool(raw_spec.get("confirm_active_spend", False)),
+                daily_budget=_dec(raw_spec["daily_budget"]) if raw_spec.get("daily_budget") is not None else None,
+                lifetime_budget=(
+                    _dec(raw_spec["lifetime_budget"]) if raw_spec.get("lifetime_budget") is not None else None
+                ),
+                bid_strategy=BidStrategy(str(raw_spec.get("bid_strategy", BidStrategy.LOWEST_COST_WITHOUT_CAP.value))),
+                bid_amount=_dec(raw_spec["bid_amount"]) if raw_spec.get("bid_amount") is not None else None,
+                roas_average_floor=(
+                    _dec(raw_spec["roas_average_floor"]) if raw_spec.get("roas_average_floor") is not None else None
+                ),
+                countries=tuple(str(c) for c in (raw_spec.get("countries") or ("US",))),
+                advantage_audience=int(raw_spec.get("advantage_audience", 1)),
+                restrict_mobile_devices_v27=bool(raw_spec.get("restrict_mobile_devices_v27", False)),
+                excluded_custom_audience_ids=tuple(
+                    str(x) for x in (raw_spec.get("excluded_custom_audience_ids") or ())
+                ),
+                start_time=raw_spec.get("start_time"),
+                end_time=raw_spec.get("end_time"),
+                extra_params=dict(raw_spec.get("extra_params") or {}),
+            )
+
+        parsed_schedules: Dict[str, BudgetScheduleSpecDTO] = {}
+        for act_id, raw_s in (args.get("budget_schedules") or {}).items():
+            parsed_schedules[str(act_id)] = BudgetScheduleSpecDTO(
+                target_object_id=str(raw_s["target_object_id"]),
+                budget_value=int(raw_s["budget_value"]),
+                budget_value_type=str(raw_s["budget_value_type"]),
+                time_start=int(raw_s["time_start"]),
+                time_end=int(raw_s["time_end"]),
+                min_roas_floor=_dec(raw_s["min_roas_floor"]),
+            )
+
+        exec_report = self._engine.treat(
+            diagnosis=diagnosis,
+            approved_action_ids=[str(x) for x in (args.get("approved_action_ids") or ())],
+            gateway=adapter,
+            hitl_approved=bool(args.get("hitl_approved", False)),
+            has_prod_test_event_code=bool(args.get("has_prod_test_event_code", False)),
+            uses_deprecated_view_window=bool(args.get("uses_deprecated_view_window", False)),
+            last_mutation_epoch=(
+                int(args["last_mutation_epoch"]) if args.get("last_mutation_epoch") is not None else None
+            ),
+            campaign_specs=parsed_specs,
+            budget_schedules=parsed_schedules,
+        )
+        return exec_report.to_dict(), list(exec_report.warnings)
+
+    def _handle_capi_dispatch(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        _, capi, _ = self._get_meta_stack()
+        mode = str(args.get("mode", "web")).strip().lower()
+
+        if mode == "crm":
+            raw_ev = args.get("crm_event")
+            if not isinstance(raw_ev, Mapping):
+                raise ValueError("crm_event object is required when mode='crm'")
+            crm_dto = CrmCapiLeadEventDTO(
+                dataset_id=str(raw_ev["dataset_id"]),
+                event_id=str(raw_ev["event_id"]),
+                event_time=int(raw_ev["event_time"]),
+                stage=CrmLeadStage(str(raw_ev["stage"])),
+                lead_id=int(raw_ev["lead_id"]) if raw_ev.get("lead_id") is not None else None,
+                ctwa_clid=str(raw_ev["ctwa_clid"]) if raw_ev.get("ctwa_clid") is not None else None,
+                lead_event_source=str(raw_ev["lead_event_source"]),
+                value=_dec(raw_ev["value"]) if raw_ev.get("value") is not None else None,
+                currency=str(raw_ev.get("currency", "USD")),
+                external_id_sha256=raw_ev.get("external_id_sha256"),
+            )
+            res = capi.dispatch_crm_lead_event(crm_dto)
+            return res.to_dict(), list(res.emq_warnings)
+
+        pixel_id = str(args.get("pixel_id", "")).strip()
+        raw_events = args.get("events") or ()
+        event_dtos: List[CapiEventDTO] = []
+        for ev in raw_events:
+            ud = ev.get("user_data") or {}
+            cd = ev.get("custom_data")
+            custom_dto = (
+                CapiCustomDataDTO(
+                    currency=str(cd.get("currency", "USD")),
+                    value=_dec(cd.get("value", "0")),
+                    content_ids=tuple(str(x) for x in (cd.get("content_ids") or ())),
+                    content_type=cd.get("content_type"),
+                    num_items=int(cd["num_items"]) if cd.get("num_items") is not None else None,
+                    order_id=cd.get("order_id"),
+                )
+                if isinstance(cd, Mapping)
+                else None
+            )
+            event_dtos.append(
+                CapiEventDTO(
+                    event_name=str(ev["event_name"]),
+                    event_time=int(ev["event_time"]),
+                    event_id=str(ev["event_id"]),
+                    action_source=str(ev.get("action_source", "website")),
+                    event_source_url=ev.get("event_source_url"),
+                    opt_out=bool(ev.get("opt_out", False)),
+                    user_data=CapiUserDataDTO(
+                        em=tuple(str(x) for x in (ud.get("em") or ())),
+                        ph=tuple(str(x) for x in (ud.get("ph") or ())),
+                        fn=tuple(str(x) for x in (ud.get("fn") or ())),
+                        ln=tuple(str(x) for x in (ud.get("ln") or ())),
+                        ct=tuple(str(x) for x in (ud.get("ct") or ())),
+                        st=tuple(str(x) for x in (ud.get("st") or ())),
+                        zp=tuple(str(x) for x in (ud.get("zp") or ())),
+                        country=tuple(str(x) for x in (ud.get("country") or ())),
+                        db=tuple(str(x) for x in (ud.get("db") or ())),
+                        ge=tuple(str(x) for x in (ud.get("ge") or ())),
+                        external_id=tuple(str(x) for x in (ud.get("external_id") or ())),
+                        fbc=ud.get("fbc"),
+                        fbp=ud.get("fbp"),
+                        client_ip_address=ud.get("client_ip_address"),
+                        client_user_agent=ud.get("client_user_agent"),
+                        fb_login_id=int(ud["fb_login_id"]) if ud.get("fb_login_id") is not None else None,
+                        lead_id=int(ud["lead_id"]) if ud.get("lead_id") is not None else None,
+                        ctwa_clid=str(ud["ctwa_clid"]) if ud.get("ctwa_clid") is not None else None,
+                    ),
+                    custom_data=custom_dto,
+                )
+            )
+
+        req_dto = CapiDispatchRequestDTO(
+            pixel_id=pixel_id,
+            events=tuple(event_dtos),
+            test_event_code=args.get("test_event_code"),
+            is_production=bool(args.get("is_production", True)),
+        )
+        res = capi.dispatch_web_events(req_dto)
+        return res.to_dict(), list(res.emq_warnings)
+
+    def _handle_ad_library_xray(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        client, _, _ = self._get_meta_stack()
+        countries = [str(c).strip().upper() for c in (args.get("ad_reached_countries") or ()) if str(c).strip()]
+        if not countries:
+            raise ValueError("ad_reached_countries must include at least one ISO country code")
+
+        ad_type = str(args.get("ad_type", "ALL")).strip().upper()
+        ad_active_status = str(args.get("ad_active_status", "ACTIVE")).strip().upper()
+        warnings: List[str] = []
+
+        if ad_type != "POLITICAL_AND_ISSUE_ADS" and not any(c in _EU_UK_ISO_CODES for c in countries):
+            warnings.append(
+                "Non-EU/UK commercial query detected: Meta /ads_archive API returns empty for US/non-EU "
+                "commercial ads; escalate to Mode A stealth_open_page + stealth_get_snapshot."
+            )
+
+        params: Dict[str, Any] = {
+            "ad_reached_countries": json.dumps(countries),
+            "ad_type": ad_type,
+            "ad_active_status": ad_active_status,
+            "limit": int(args.get("limit", 25)),
+            "fields": (
+                "id,page_id,page_name,ad_delivery_start_time,ad_delivery_stop_time,"
+                "ad_creative_bodies,ad_creative_link_titles,ad_snapshot_url,"
+                "publisher_platforms,eu_total_reach"
+            ),
+        }
+        if args.get("search_terms"):
+            params["search_terms"] = str(args["search_terms"])[:100]
+        if args.get("search_page_ids"):
+            params["search_page_ids"] = json.dumps([str(p) for p in args["search_page_ids"][:10]])
+
+        resp = client.request("GET", "ads_archive", params=params)
+        ads = resp.get("data", []) if isinstance(resp.get("data"), list) else []
+        return {
+            "count": len(ads),
+            "ads": ads,
+            "has_next_page": bool((resp.get("paging") or {}).get("next")),
+        }, warnings
+
+    def _handle_colab_econometrics(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        bridge = self._get_colab_bridge()
+        job_type = ColabJobType(str(args["job_type"]))
+        dataset = args.get("dataset")
+        if not isinstance(dataset, Mapping):
+            raise ValueError("dataset object is required for Colab econometrics job")
+        job_dto = bridge.run_econometrics_job(
+            job_type=job_type,
+            dataset=dataset,
+            always_delete_runtime=bool(args.get("always_delete_runtime", True)),
+        )
+        return job_dto.to_dict(), list(job_dto.warnings)
