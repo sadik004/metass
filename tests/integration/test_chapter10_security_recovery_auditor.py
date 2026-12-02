@@ -394,7 +394,7 @@ def test_chapter10_edge_cases_inf_nan_empty_and_arch_gate(tmp_path: Path) -> Non
         for g in cooldown_diag["data"]["five_gate_preview"]["failed_gates"]
     )
     idx_keys = list(get_chapter_schema_resource("metas://schemas/chapter/index")["chapters"].keys())
-    assert idx_keys == [str(i) for i in range(1, 11)]
+    assert set(str(i) for i in range(1, 11)).issubset(idx_keys)
 
     with pytest.raises(ValidationError):
         BmSecurityInput(monthly_spend=Decimal("NaN"))

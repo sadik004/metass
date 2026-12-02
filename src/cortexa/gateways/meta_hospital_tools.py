@@ -65,6 +65,10 @@ from cortexa.session.chapter10_security_recovery_auditor import (
     Chapter10SecurityRecoveryAuditor,
     Chapter10SecurityRecoveryInput,
 )
+from cortexa.session.chapter11_mobile_checkout_utm_speed_auditor import (
+    Chapter11MobileCheckoutUtmSpeedAuditor,
+    Chapter11MobileCheckoutUtmSpeedInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -153,6 +157,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "incrementality_mer_telemetry": {"type": "object"},
                 "ops_dashboard_telemetry": {"type": "object"},
                 "security_recovery_telemetry": {"type": "object"},
+                "mobile_checkout_utm_speed_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -322,7 +327,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..10})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..11})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -567,6 +572,14 @@ class MetaHospitalMcpRouter:
                 Chapter10SecurityRecoveryInput.model_validate(sec_payload)
             )
 
+        ch11_report = None
+        raw_ch11 = args.get("mobile_checkout_utm_speed_telemetry")
+        if isinstance(raw_ch11, Mapping):
+            ch11_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch11)}
+            ch11_report = Chapter11MobileCheckoutUtmSpeedAuditor().run_audit(
+                Chapter11MobileCheckoutUtmSpeedInput.model_validate(ch11_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -744,6 +757,38 @@ class MetaHospitalMcpRouter:
                         requires_hitl_approval=True,
                     )
                 )
+        if ch11_report is not None and (not ch11_report.overall_passed or ch11_report.scaling_blocked):
+            _ch11_block_keywords = (
+                "IAB_LOW_CONNECT_RATE",
+                "IAB_SEVERE_LOAD_LATENCY",
+                "UTM_MISSING_DYNAMIC_ID_LOCK",
+                "UTM_UNRESOLVED_DYNAMIC_MACROS",
+                "CHECKOUT_HIGH_ABANDONMENT",
+                "CHECKOUT_FORCED_REGISTRATION",
+                "GATEWAY_SELF_REFERRAL_HIJACKING",
+                "GATEWAY_MISSING_WEBHOOK_CAPI_PURCHASE",
+                "UX_PAGESPEED_",
+            )
+            if ch11_report.scaling_blocked and not ch11_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH11_MOBILE_CHECKOUT_UTM_SPEED: Scaling blocked by active mobile/UTM/speed guardrail"
+                )
+            for idx, item in enumerate(ch11_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch11_report.scaling_blocked or any(k in upper_item for k in _ch11_block_keywords):
+                    extra_blockers.append(f"CH11_MOBILE_CHECKOUT_UTM_SPEED: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH11_T{idx:02d}_MOBILE_CHECKOUT_UTM_SPEED",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch11 Mobile/UTM/Speed Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "MOBILE_CHECKOUT_UTM_SPEED_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
 
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
@@ -842,6 +887,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 10 Security & Recovery Audit failed: {len(ch10_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch10_report.warnings)
+        if ch11_report is not None:
+            out["chapter11_mobile_checkout_utm_speed_audit"] = ch11_report.model_dump(mode="json")
+            if not ch11_report.overall_passed:
+                warnings.append(
+                    f"Chapter 11 Mobile Checkout, UTM & Speed Audit failed: {len(ch11_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch11_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
