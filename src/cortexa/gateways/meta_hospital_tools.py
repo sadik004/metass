@@ -117,6 +117,10 @@ from cortexa.session.chapter23_modern_ai_attribution_creative_auditor import (
     Chapter23ModernAiAttributionCreativeAuditor,
     Chapter23ModernAiAttributionCreativeInput,
 )
+from cortexa.session.chapter24_specialized_verticals_enterprise_scaling_auditor import (
+    Chapter24SpecializedVerticalsAuditor,
+    Chapter24SpecializedVerticalsInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -218,6 +222,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "governance_cfs_privacy_billing_telemetry": {"type": "object"},
                 "peak_season_multimarket_api_telemetry": {"type": "object"},
                 "modern_ai_attribution_creative_telemetry": {"type": "object"},
+                "specialized_verticals_enterprise_scaling_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -387,7 +392,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..23})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..24})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -734,6 +739,14 @@ class MetaHospitalMcpRouter:
             ch23_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch23)}
             ch23_report = Chapter23ModernAiAttributionCreativeAuditor().run_audit(
                 Chapter23ModernAiAttributionCreativeInput.model_validate(ch23_payload)
+            )
+
+        ch24_report = None
+        raw_ch24 = args.get("specialized_verticals_enterprise_scaling_telemetry")
+        if isinstance(raw_ch24, Mapping):
+            ch24_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch24)}
+            ch24_report = Chapter24SpecializedVerticalsAuditor().run_audit(
+                Chapter24SpecializedVerticalsInput.model_validate(ch24_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1450,6 +1463,46 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch24_report is not None and (not ch24_report.overall_passed or ch24_report.scaling_blocked):
+            _ch24_block_keywords = (
+                "CH24_LOCAL_POS_UNHASHED_PII",
+                "CH24_LOCAL_POS_INVALID_ACTION_SOURCE",
+                "CH24_LOCAL_POS_MISSING_EVENT_ID",
+                "CH24_CPAS_TRAFFIC_OBJECTIVE_BLIND",
+                "CH24_CPAS_SHARED_CATALOG_NOT_ACCEPTED",
+                "CH24_VERTICAL_CATALOG_GENERIC_PRODUCT_SCHEMA",
+                "CH24_VERTICAL_CATALOG_MISSING_REQUIRED_COLUMNS",
+                "CH24_VERTICAL_CATALOG_PIXEL_CONTENT_TYPE_MISMATCH",
+                "CH24_VERTICAL_REAL_ESTATE_MISSING_HOUSING_CATEGORY",
+                "CH24_B2B_ABM_BROAD_NO_FILTERING",
+                "CH24_RETENTION_COHORT_OVERLAP_EXCLUSION_MISSING",
+                "CH24_MMM_MISSING_REQUIRED_COLUMNS",
+                "CH24_MMM_ROBYN_NRMSE_HIGH",
+                "CH24_MMM_ROBYN_DECOMP_RSSD_HIGH",
+                "CH24_CLEAN_ROOM_RAW_PII_EXPOSED",
+                "CH24_CLEAN_ROOM_NOT_ENROLLED",
+            )
+            if ch24_report.scaling_blocked and not ch24_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH24_SPECIALIZED_VERTICALS: Scaling blocked by specialized vertical or enterprise scaling guardrail"
+                )
+            for idx, item in enumerate(ch24_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch24_report.scaling_blocked or any(k in upper_item for k in _ch24_block_keywords):
+                    extra_blockers.append(f"CH24_SPECIALIZED_VERTICALS: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH24_T{idx:02d}_SPECIALIZED_VERTICALS",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch24 Specialized Verticals / Enterprise Scaling Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "SPECIALIZED_VERTICALS_ENTERPRISE_SCALING_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1638,6 +1691,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 23 Modern Meta AI, Attribution & Creative Audit failed: {len(ch23_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch23_report.warnings)
+        if ch24_report is not None:
+            out["chapter24_specialized_verticals_audit"] = ch24_report.model_dump(mode="json")
+            if not ch24_report.overall_passed:
+                warnings.append(
+                    f"Chapter 24 Specialized Verticals & Enterprise Scaling Audit failed: {len(ch24_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch24_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
