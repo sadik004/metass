@@ -85,6 +85,10 @@ from cortexa.session.chapter15_sgtm_datalayer_dedup_auditor import (
     Chapter15SgtmDatalayerDedupAuditor,
     Chapter15SgtmDatalayerDedupInput,
 )
+from cortexa.session.chapter16_itp_bot_crm_emq_auditor import (
+    Chapter16ItpBotCrmEmqAuditor,
+    Chapter16ItpBotCrmEmqInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -178,6 +182,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "automation_velocity_telemetry": {"type": "object"},
                 "annual_growth_blueprint_telemetry": {"type": "object"},
                 "sgtm_datalayer_dedup_telemetry": {"type": "object"},
+                "itp_bot_crm_emq_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -347,7 +352,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..15})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..16})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -630,6 +635,14 @@ class MetaHospitalMcpRouter:
             ch15_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch15)}
             ch15_report = Chapter15SgtmDatalayerDedupAuditor().run_audit(
                 Chapter15SgtmDatalayerDedupInput.model_validate(ch15_payload)
+            )
+
+        ch16_report = None
+        raw_ch16 = args.get("itp_bot_crm_emq_telemetry")
+        if isinstance(raw_ch16, Mapping):
+            ch16_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch16)}
+            ch16_report = Chapter16ItpBotCrmEmqAuditor().run_audit(
+                Chapter16ItpBotCrmEmqInput.model_validate(ch16_payload)
             )
 
         extra_blockers: List[str] = []
@@ -986,6 +999,62 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch16_report is not None and (not ch16_report.overall_passed or ch16_report.scaling_blocked):
+            _ch16_block_keywords = (
+                "ITP_MISSING_HTTPONLY_SERVER_COOKIE",
+                "ITP_INSECURE_COOKIE_FLAG",
+                "ITP_COOKIE_TTL_UNDER_180_DAYS",
+                "ITP_SET_COOKIE_HEADER_MISSING",
+                "ITP_FBC_MISSING_AFTER_FBCLID",
+                "ITP_COOKIE_KEEPER_DISABLED",
+                "BOT_WEB_CONTAINER_EXCEPTION_MISSING",
+                "BOT_WEBDRIVER_CHECK_MISSING",
+                "BOT_SERVER_UA_FILTER_MISSING",
+                "BOT_LIVE_TEST_NOT_BLOCKED",
+                "BOT_PIXEL_POISONING_SPIKE",
+                "CRM_DB_ATTRIBUTION_KEYS_MISSING",
+                "CRM_WEBHOOK_ENDPOINT_MISSING",
+                "CRM_PAYLOAD_INCOMPLETE",
+                "CRM_INVALID_ACTION_SOURCE",
+                "CRM_COD_PREMATURE_WEB_PURCHASE",
+                "CRM_WEBHOOK_LIVE_TEST_FAILED",
+                "CRM_DATA_FRESHNESS_EXPIRED",
+                "EMQ_PURCHASE_BELOW_TARGET",
+                "EMQ_LEAD_BELOW_TARGET",
+                "EMQ_SERVER_IP_LEAK_INSTEAD_OF_CLIENT_IP",
+                "EMQ_MANDATORY_PARAM_COVERAGE_LOW",
+                "DEBUG_TAB1_DEVTOOLS_FAILED",
+                "DEBUG_TAB2_SGTM_FAILED",
+                "DEBUG_TAB3_TEST_EVENTS_FAILED",
+                "DEBUG_CROSS_TAB_EVENT_ID_MISMATCH",
+                "DEBUG_CROSS_TAB_VALUE_MISMATCH",
+                "DEBUG_CREDENTIAL_WHITESPACE_BUG",
+                "DEBUG_PROD_TEST_CODE_LEAK",
+                "DEBUG_ALLOW_LIST_DOMAIN_MISSING",
+                "DEBUG_CLOUDFLARE_IP_COLLAPSE",
+                "DEBUG_CONTAINERS_UNPUBLISHED",
+            )
+            if ch16_report.scaling_blocked and not ch16_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH16_ITP_BOT_CRM_EMQ: Scaling blocked by ITP/Bot/CRM/EMQ guardrail"
+                )
+            for idx, item in enumerate(ch16_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch16_report.scaling_blocked or any(k in upper_item for k in _ch16_block_keywords):
+                    extra_blockers.append(f"CH16_ITP_BOT_CRM_EMQ: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH16_T{idx:02d}_ITP_BOT_CRM_EMQ",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch16 ITP/Bot/CRM/EMQ Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "ITP_BOT_CRM_EMQ_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1118,6 +1187,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 15 sGTM/DataLayer/Dedup Audit failed: {len(ch15_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch15_report.warnings)
+        if ch16_report is not None:
+            out["chapter16_itp_bot_crm_emq_audit"] = ch16_report.model_dump(mode="json")
+            if not ch16_report.overall_passed:
+                warnings.append(
+                    f"Chapter 16 ITP/Bot/CRM/EMQ Audit failed: {len(ch16_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch16_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
