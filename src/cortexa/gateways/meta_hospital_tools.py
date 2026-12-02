@@ -97,6 +97,10 @@ from cortexa.session.chapter18_catalog_dpa_auditor import (
     Chapter18CatalogDpaAuditor,
     Chapter18CatalogDpaInput,
 )
+from cortexa.session.chapter19_unit_economics_cod_incrementality_auditor import (
+    Chapter19UnitEconomicsCodIncrementalityAuditor,
+    Chapter19UnitEconomicsCodIncrementalityInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -193,6 +197,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "itp_bot_crm_emq_telemetry": {"type": "object"},
                 "multi_business_model_telemetry": {"type": "object"},
                 "catalog_dpa_telemetry": {"type": "object"},
+                "unit_economics_cod_incrementality_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -362,7 +367,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..18})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..19})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -669,6 +674,14 @@ class MetaHospitalMcpRouter:
             ch18_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch18)}
             ch18_report = Chapter18CatalogDpaAuditor().run_audit(
                 Chapter18CatalogDpaInput.model_validate(ch18_payload)
+            )
+
+        ch19_report = None
+        raw_ch19 = args.get("unit_economics_cod_incrementality_telemetry")
+        if isinstance(raw_ch19, Mapping):
+            ch19_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch19)}
+            ch19_report = Chapter19UnitEconomicsCodIncrementalityAuditor().run_audit(
+                Chapter19UnitEconomicsCodIncrementalityInput.model_validate(ch19_payload)
             )
 
         extra_blockers: List[str] = []
@@ -1183,6 +1196,49 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch19_report is not None and (not ch19_report.overall_passed or ch19_report.scaling_blocked):
+            _ch19_block_keywords = (
+                "CH19_NET_AOV_NON_POSITIVE",
+                "CH19_NEGATIVE_OR_ZERO_CM2",
+                "CH19_CM3_NEGATIVE_BLEED",
+                "CH19_LTV_CAC_UNHEALTHY",
+                "CH19_LOW_CASH_DAY0_PROFIT_BELOW_15PCT",
+                "CH19_PAYBACK_WINDOW_EXCEEDS_90D",
+                "CH19_RETENTION_REVENUE_CRITICAL_LOW",
+                "CH19_PIXEL_POISONING_THANK_YOU_PURCHASE",
+                "CH19_SERVER_CAPI_CONFIRM_GATE_MISSING",
+                "CH19_FBP_FBC_NOT_PERSISTED",
+                "CH19_COD_RETURN_RATE_HIGH",
+                "CH19_DELIVERY_SUCCESS_RATE_LOW",
+                "CH19_OTP_GATE_MISSING",
+                "CH19_COURIER_FRAUD_CHECK_MISSING",
+                "CH19_INCREMENTALITY_TEST_MISSING",
+                "CH19_GEO_HOLDOUT_IMPRESSION_LEAK",
+                "CH19_LOW_INCREMENTALITY_MULTIPLIER",
+                "CH19_CROSS_CHANNEL_OVER_ATTRIBUTION",
+                "CH19_BRANDED_SEARCH_NOT_ISOLATED",
+            )
+            if ch19_report.scaling_blocked and not ch19_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH19_UNIT_ECON_COD_INCREMENTALITY: Scaling blocked by unit economics, COD or incrementality guardrail"
+                )
+            for idx, item in enumerate(ch19_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch19_report.scaling_blocked or any(k in upper_item for k in _ch19_block_keywords):
+                    extra_blockers.append(f"CH19_UNIT_ECON_COD_INCREMENTALITY: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH19_T{idx:02d}_UNIT_ECON_COD_INCREMENTALITY",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch19 Unit Econ / COD / Incrementality Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "UNIT_ECON_COD_INCREMENTALITY_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -1336,6 +1392,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 18 Catalog & DPA Audit failed: {len(ch18_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch18_report.warnings)
+        if ch19_report is not None:
+            out["chapter19_unit_economics_cod_incrementality_audit"] = ch19_report.model_dump(mode="json")
+            if not ch19_report.overall_passed:
+                warnings.append(
+                    f"Chapter 19 Unit Economics, COD & Incrementality Audit failed: {len(ch19_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch19_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
