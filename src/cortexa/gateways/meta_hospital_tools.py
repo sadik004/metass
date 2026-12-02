@@ -69,6 +69,10 @@ from cortexa.session.chapter11_mobile_checkout_utm_speed_auditor import (
     Chapter11MobileCheckoutUtmSpeedAuditor,
     Chapter11MobileCheckoutUtmSpeedInput,
 )
+from cortexa.session.chapter12_offer_copy_cro_auditor import (
+    Chapter12OfferCopyCroAuditor,
+    Chapter12OfferCopyCroInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -158,6 +162,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "ops_dashboard_telemetry": {"type": "object"},
                 "security_recovery_telemetry": {"type": "object"},
                 "mobile_checkout_utm_speed_telemetry": {"type": "object"},
+                "offer_copy_cro_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -327,7 +332,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..11})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..12})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -580,6 +585,14 @@ class MetaHospitalMcpRouter:
                 Chapter11MobileCheckoutUtmSpeedInput.model_validate(ch11_payload)
             )
 
+        ch12_report = None
+        raw_ch12 = args.get("offer_copy_cro_telemetry")
+        if isinstance(raw_ch12, Mapping):
+            ch12_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch12)}
+            ch12_report = Chapter12OfferCopyCroAuditor().run_audit(
+                Chapter12OfferCopyCroInput.model_validate(ch12_payload)
+            )
+
         extra_blockers: List[str] = []
         extra_treatments: List[TreatmentActionDTO] = []
         act_id_str = str(args["ad_account_id"])
@@ -789,6 +802,37 @@ class MetaHospitalMcpRouter:
                         requires_hitl_approval=True,
                     )
                 )
+        if ch12_report is not None and (not ch12_report.overall_passed or ch12_report.scaling_blocked):
+            _ch12_block_keywords = (
+                "OFFER_LOW_CVR_REDESIGN_REQUIRED",
+                "OFFER_MISSING_RISK_REVERSAL",
+                "HOOK_RATE_BELOW_25_PCT",
+                "COPY_OUTBOUND_CTR_BELOW_1_PCT",
+                "OBJECTION_WEAK_CHECKOUT_TO_PURCHASE",
+                "LP_AD_TO_PAGE_MESSAGE_MISMATCH",
+                "LP_CRITICAL_LOW_CVR_BELOW_1_PCT",
+                "LP_MISSING_MANDATORY_BLOCK_",
+            )
+            if ch12_report.scaling_blocked and not ch12_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH12_OFFER_COPY_CRO: Scaling blocked by active offer/copy/CRO guardrail"
+                )
+            for idx, item in enumerate(ch12_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch12_report.scaling_blocked or any(k in upper_item for k in _ch12_block_keywords):
+                    extra_blockers.append(f"CH12_OFFER_COPY_CRO: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH12_T{idx:02d}_OFFER_COPY_CRO",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch12 Offer/Copy/CRO Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "OFFER_COPY_CRO_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
 
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
@@ -894,6 +938,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 11 Mobile Checkout, UTM & Speed Audit failed: {len(ch11_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch11_report.warnings)
+        if ch12_report is not None:
+            out["chapter12_offer_copy_cro_audit"] = ch12_report.model_dump(mode="json")
+            if not ch12_report.overall_passed:
+                warnings.append(
+                    f"Chapter 12 Offer, Copywriting & CRO Audit failed: {len(ch12_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch12_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
