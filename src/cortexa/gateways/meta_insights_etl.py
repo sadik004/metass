@@ -26,6 +26,9 @@ from cortexa.session.chapter12_offer_copy_cro_auditor import (
 from cortexa.session.chapter13_automation_velocity_guardrail_auditor import (
     Chapter13AutomationVelocityInput,
 )
+from cortexa.session.chapter14_annual_growth_blueprint_auditor import (
+    Chapter14AnnualGrowthBlueprintInput,
+)
 
 _ZERO = Decimal("0")
 _Q2 = Decimal("0.01")
@@ -45,6 +48,7 @@ CHAPTER_INPUT_MODELS: Dict[str, Any] = {
     "11": Chapter11MobileCheckoutUtmSpeedInput,
     "12": Chapter12OfferCopyCroInput,
     "13": Chapter13AutomationVelocityInput,
+    "14": Chapter14AnnualGrowthBlueprintInput,
 }
 
 
@@ -95,7 +99,7 @@ def _extract_purchase_metrics(
 
 
 def get_chapter_schema_resource(uri: str) -> Dict[str, Any]:
-    """Return Pydantic v2 JSON schema on demand for metas://schemas/chapter/{1..13}."""
+    """Return Pydantic v2 JSON schema on demand for metas://schemas/chapter/{1..14}."""
     prefix = "metas://schemas/chapter/"
     if not uri.startswith(prefix):
         raise ValueError(f"Unsupported schema resource URI: {uri!r}")
@@ -107,7 +111,7 @@ def get_chapter_schema_resource(uri: str) -> Dict[str, Any]:
         }
     model_cls = CHAPTER_INPUT_MODELS.get(chapter_key)
     if model_cls is None:
-        raise ValueError(f"Unknown chapter schema '{chapter_key}'; valid chapters: 1..13")
+        raise ValueError(f"Unknown chapter schema '{chapter_key}'; valid chapters: 1..14")
     return {
         "uri": uri,
         "chapter": int(chapter_key),

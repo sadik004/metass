@@ -77,6 +77,10 @@ from cortexa.session.chapter13_automation_velocity_guardrail_auditor import (
     Chapter13AutomationVelocityAuditor,
     Chapter13AutomationVelocityInput,
 )
+from cortexa.session.chapter14_annual_growth_blueprint_auditor import (
+    Chapter14AnnualGrowthBlueprintAuditor,
+    Chapter14AnnualGrowthBlueprintInput,
+)
 from cortexa.contracts.meta_ads_models import (
     BidStrategy,
     BudgetScheduleSpecDTO,
@@ -168,6 +172,7 @@ METAS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "mobile_checkout_utm_speed_telemetry": {"type": "object"},
                 "offer_copy_cro_telemetry": {"type": "object"},
                 "automation_velocity_telemetry": {"type": "object"},
+                "annual_growth_blueprint_telemetry": {"type": "object"},
                 "auto_fetch_live": {"type": "boolean", "default": False},
                 "date_preset": {"type": "string", "default": "last_7d"},
             },
@@ -337,7 +342,7 @@ class MetaHospitalMcpRouter:
 
     @staticmethod
     def read_resource(uri: str) -> Dict[str, Any]:
-        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..13})."""
+        """Resolve on-demand MCP schema resources (metas://schemas/chapter/{1..14})."""
         return get_chapter_schema_resource(uri)
 
     def _get_colab_bridge(self) -> ColabEconometricsBridge:
@@ -604,6 +609,14 @@ class MetaHospitalMcpRouter:
             ch13_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch13)}
             ch13_report = Chapter13AutomationVelocityAuditor().run_audit(
                 Chapter13AutomationVelocityInput.model_validate(ch13_payload)
+            )
+
+        ch14_report = None
+        raw_ch14 = args.get("annual_growth_blueprint_telemetry")
+        if isinstance(raw_ch14, Mapping):
+            ch14_payload = {"ad_account_id": str(args["ad_account_id"]), **dict(raw_ch14)}
+            ch14_report = Chapter14AnnualGrowthBlueprintAuditor().run_audit(
+                Chapter14AnnualGrowthBlueprintInput.model_validate(ch14_payload)
             )
 
         extra_blockers: List[str] = []
@@ -877,6 +890,41 @@ class MetaHospitalMcpRouter:
                     )
                 )
 
+        if ch14_report is not None and (not ch14_report.overall_passed or ch14_report.scaling_blocked):
+            _ch14_block_keywords = (
+                "SEASONAL_INSUFFICIENT_LEAD_TIME",
+                "SEASONAL_W1_BILLING_UNPREPARED",
+                "SEASONAL_W1_CFS_RISK",
+                "SEASONAL_W4_NEW_CAMPAIGN_ON_SALE_DAY",
+                "SEASONAL_POST_SALE_ABRUPT_SHUTDOWN",
+                "DIAG_TIER_1_TRACKING_DATA",
+                "DIAG_TIER_2_AUCTION_CPM",
+                "DIAG_TIER_4_POST_CLICK_WEBSITE",
+                "CLIENT_ASSET_OWNERSHIP_VIOLATION",
+                "CLIENT_MAGICAL_ROAS_GUARANTEE_RISK",
+                "MINDSET_EMOTIONAL_DECISION_VIOLATION",
+            )
+            if ch14_report.scaling_blocked and not ch14_report.priority_fix_plan:
+                extra_blockers.append(
+                    "CH14_ANNUAL_BLUEPRINT: Scaling blocked by annual growth blueprint guardrail"
+                )
+            for idx, item in enumerate(ch14_report.priority_fix_plan, start=1):
+                upper_item = item.upper()
+                if ch14_report.scaling_blocked or any(k in upper_item for k in _ch14_block_keywords):
+                    extra_blockers.append(f"CH14_ANNUAL_BLUEPRINT: {item[:80]}")
+                extra_treatments.append(
+                    TreatmentActionDTO(
+                        action_id=f"CH14_T{idx:02d}_ANNUAL_BLUEPRINT",
+                        action_type=TreatmentActionType.PAUSE_FATIGUED_AD,
+                        tier=TreatmentTier.TIER_1_REPAIR,
+                        target_id=act_id_str,
+                        summary=f"Ch14 Annual Growth Blueprint Fix: {item[:120]}",
+                        parameters={"status": "PAUSED", "protocol": "ANNUAL_GROWTH_BLUEPRINT_GUARDRAIL"},
+                        default_status="PAUSED",
+                        requires_hitl_approval=True,
+                    )
+                )
+
         inp = DiagnosisInput(
             ad_account_id=act_id_str,
             total_spend=_dec(args["total_spend"]),
@@ -995,6 +1043,13 @@ class MetaHospitalMcpRouter:
                     f"Chapter 13 Automation & Velocity Guardrail Audit failed: {len(ch13_report.priority_fix_plan)} finding(s)."
                 )
             warnings.extend(ch13_report.warnings)
+        if ch14_report is not None:
+            out["chapter14_annual_growth_blueprint_audit"] = ch14_report.model_dump(mode="json")
+            if not ch14_report.overall_passed:
+                warnings.append(
+                    f"Chapter 14 Annual Growth Blueprint Audit failed: {len(ch14_report.priority_fix_plan)} finding(s)."
+                )
+            warnings.extend(ch14_report.warnings)
         return out, warnings
 
     def _handle_treat(self, args: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
