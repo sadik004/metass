@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import json
+import random
 from typing import Any
 
 from cortexa.session.live_mcp_session import LiveMCPSessionManager
@@ -12,6 +13,36 @@ from cortexa.session.meta_ads_ui_navigator import MetaAdsUiNavigator
 
 UiCheckFn = Callable[[MetaAdsUiNavigator, str, Any], Awaitable[dict[str, Any]]]
 AuditorCaseFn = Callable[[], dict[str, Any]]
+
+_SECURITY_ALERT_PHRASES = (
+    "unusual activity",
+    "confirm your identity",
+    "security check",
+    "we suspended your account",
+    "account has been restricted",
+)
+
+
+async def assert_no_meta_security_checkpoint(page: Any) -> None:
+    """Immediately abort UI automation if Meta shows a checkpoint or restriction prompt."""
+    url = str(getattr(page, "url", "") or "").lower()
+    if "/checkpoint" in url:
+        raise RuntimeError(f"Meta checkpoint URL detected ({url[:80]}) — aborting UI automation.")
+    try:
+        hit = await page.evaluate(
+            """(phrases) => {
+                const txt = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 3000).toLowerCase();
+                for (const p of phrases) {
+                    if (txt.includes(p)) return p;
+                }
+                return null;
+            }""",
+            list(_SECURITY_ALERT_PHRASES),
+        )
+    except (RuntimeError, TypeError, ValueError, AttributeError):
+        hit = None
+    if isinstance(hit, str) and hit:
+        raise RuntimeError(f"Meta security prompt '{hit}' detected — aborting UI automation.")
 
 
 class ChapterWaveRunner:
@@ -22,9 +53,11 @@ class ChapterWaveRunner:
         act_id: str = "act_315927032853094",
         *,
         cdp_url: str = "http://127.0.0.1:9224",
+        inter_check_pause_s: tuple[float, float] = (0.5, 1.1),
     ) -> None:
         self.act_id = act_id
         self.cdp_url = cdp_url
+        self.inter_check_pause_s = inter_check_pause_s
 
     async def run_async(
         self,
@@ -43,12 +76,19 @@ class ChapterWaveRunner:
         if ui_checks:
             mgr = LiveMCPSessionManager()
             nav = MetaAdsUiNavigator(mgr)
+            rng = random.Random()
             async with nav.ads_manager_session(self.act_id, cdp_url=self.cdp_url) as (sid, page):
-                for name, check_fn in ui_checks.items():
+                await assert_no_meta_security_checkpoint(page)
+                for idx, (name, check_fn) in enumerate(ui_checks.items()):
+                    if idx > 0 and self.inter_check_pause_s[1] > 0:
+                        await asyncio.sleep(rng.uniform(*self.inter_check_pause_s))
                     try:
                         result["gate_a"][name] = await check_fn(nav, sid, page)
+                        await assert_no_meta_security_checkpoint(page)
                     except (RuntimeError, TimeoutError, ValueError) as exc:
                         result["gate_a"][name] = {"ok": False, "error": str(exc)}
+                        if "aborting UI automation" in str(exc):
+                            break
 
         for name, case_fn in (gate_b_cases or {}).items():
             try:
@@ -80,4 +120,3 @@ class ChapterWaveRunner:
         )
         print(json.dumps(payload, separators=(",", ":"), default=str))
         return payload
-
