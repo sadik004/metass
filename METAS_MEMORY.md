@@ -87,3 +87,9 @@
   - Added `preflight_token_scopes()` (uses `Authorization: Bearer` on `/me/permissions` by default so tokens never leak in URL query params; `/debug_token` only with explicit `app_access_token`) and `build_chapter3_input_from_v27()`.
   - **Key Review Bug Fixes**: Avoided `"CAP" in "LOWEST_COST_WITHOUT_CAP"` substring bug via explicit allowlist; selected first matching priority `action_type` instead of summing overlapping purchase aliases (preventing 3x conversion/revenue overcount); clamped zero-spend `base_cpm` (`>= 0.01`) and `ear` (`0.0000`..`1.0000`) with `ROUND_HALF_UP`; preferred `learning_stage_info.conversions` for 7d learning count.
 - **Chapter 4 Execution Rule**: User explicitly requested **raw human-like clicking with the visible red visual cursor** in Meta Ads Manager (no Graph API calls for Chapter 4 live demo).
+
+## Virtual Meta Expert-of-Experts Loop (Permanent Operating Principle)
+- **Identity**: Build an autonomous virtual Meta Ads "Expert of Experts" that operates visually like a real human (zero bot footprint) while reasoning with Principal-level mathematical rigor.
+- **Mandatory Post-Task Evolution Loop**: After completing every live task/chapter problem, automatically ask & answer two questions (and upgrade the engine when concrete gaps are found):
+  1. **Engine Capability Gap**: What tool/helper/mapper would have saved tokens, time, or prevented errors on this task?
+  2. **Anti-Bot Footprint Gap**: Which mouse movement, scroll, viewport dwell, typing cadence, or DOM interaction could Meta's telemetry still distinguish from a real human?
