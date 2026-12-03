@@ -398,6 +398,10 @@ class Chapter11MobileCheckoutUtmSpeedAuditor:
 
         raw = inp.url_parameters_raw.strip()
         has_leading_q = raw.startswith("?")
+        if "://" in raw:
+            issues.append(
+                "UTM_FULL_URL_IN_PARAMS_BOX: Paste only query parameters (no 'https://domain/') in Meta Ads Manager URL Parameters box."
+            )
         if has_leading_q:
             issues.append(
                 "UTM_LEADING_QUESTION_MARK: Paste URL parameters without leading '?' in "
@@ -796,7 +800,7 @@ class Chapter11MobileCheckoutUtmSpeedAuditor:
             issues.extend(ux_rep.issues)
             warnings.extend(ux_rep.warnings)
             fix_plan.extend(ux_rep.issues)
-            if not ux_rep.pagespeed_core_vitals_passed:
+            if not ux_rep.pagespeed_core_vitals_passed or ux_rep.passed_checks_count < 7:
                 scaling_blocked = True
 
         overall_passed = len(issues) == 0

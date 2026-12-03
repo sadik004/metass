@@ -292,3 +292,30 @@ def test_chapter11_edge_cases_inf_nan_empty_and_arch_gate() -> None:
         check_mock=True,
     )
     assert test_violations == [], f"arch_gate violations in chapter11 test: {test_violations}"
+
+
+def test_chapter11_live_lab_edge_case_regressions() -> None:
+    """Permanent regressions for Chapter 11 Gate C edge-case fixes."""
+    auditor = Chapter11MobileCheckoutUtmSpeedAuditor()
+
+    # 1. 11.2 Full URL accidentally pasted into Meta Ads Manager URL parameters box
+    utm_full = auditor.audit_dynamic_utm(
+        DynamicUtmInput(url_parameters_raw="https://store.example/?utm_source=meta&utm_medium=paid_social")
+    )
+    assert utm_full.passed is False
+    assert any("UTM_FULL_URL_IN_PARAMS_BOX" in iss for iss in utm_full.issues)
+
+    # 2. 11.5 <7/10 UX checklist pass blocks scaling even when pagespeed_lcp_seconds is None
+    ux_blocked = auditor.run_audit(
+        Chapter11MobileCheckoutUtmSpeedInput(
+            ad_account_id="act_ch11_ux",
+            mobile_ux_checklist=MobileUxChecklistInput(
+                connect_rate_ok=False,
+                mobile_4g_load_under_3s=False,
+                above_the_fold_clear=False,
+                sticky_cta_enabled=False,
+            ),
+        )
+    )
+    assert ux_blocked.overall_passed is False
+    assert ux_blocked.scaling_blocked is True

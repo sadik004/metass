@@ -184,3 +184,12 @@
   - **10.5 Disaster Recovery**: Required `not page_banned` for `failover_completed=True` and propagated `page_banned` / `not sla_120m_met` to `run_audit().scaling_blocked=True`.
 - **Reports & Track 2 Spec**: `docs/ch10_live_audit_report.md` & `docs/ch10_meta_api_dashboard_spec.md` synced to `G:\My Drive\Meta\Automata`.
 - **Next Up**: Chapter 11.
+
+
+## Chapter 11 (IAB Speed, Dynamic UTMs, Mobile Checkout, Gateway Attribution & Mobile UX, 11.1–11.5) — PASSED (5/5)
+- **Live UI + Pure-Decimal Auditor Fixes (`chapter11_mobile_checkout_utm_speed_auditor.py`)**:
+  - Verified live Chrome `New Sales Ad` `Destination` (`Website URL`) & `URL parameters` cards (`Edit Drawer Closed: True`).
+  - **11.2 Dynamic UTMs**: Flagged full `http(s)://` URLs accidentally pasted into Meta's `URL parameters` box (`UTM_FULL_URL_IN_PARAMS_BOX`).
+  - **11.5 Mobile UX**: Propagated `passed_checks_count < 7` into `run_audit().scaling_blocked = True` even when `pagespeed_lcp_seconds` is `None`.
+- **Reports & Track 2 Spec**: `docs/ch11_live_audit_report.md` & `docs/ch11_meta_api_dashboard_spec.md` synced to `G:\My Drive\Meta\Automata`.
+- **Next Up**: Chapter 12.
