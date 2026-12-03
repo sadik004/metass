@@ -214,12 +214,41 @@ class Chapter4BiddingPacingAuditor:
 
     def audit_bid_strategy(self, inp: BidStrategyInput) -> BidStrategyAuditResult:
         util_pct = _pct(inp.actual_daily_spend, inp.daily_budget)
-        rec_cost_goal = (
+        raw_rec_goal = (
             _q2(inp.recent_avg_cpa * Decimal("1.15"))
             if inp.recent_avg_cpa is not None
             else None
         )
+        rec_cost_goal = (
+            min(raw_rec_goal, inp.break_even_cpa)
+            if (raw_rec_goal is not None and inp.break_even_cpa is not None)
+            else raw_rec_goal
+        )
         findings: list[BiddingPacingFinding] = []
+
+        if (
+            inp.bid_strategy == "HIGHEST_VOLUME"
+            and inp.recent_avg_cpa is not None
+            and inp.break_even_cpa is not None
+            and inp.recent_avg_cpa > inp.break_even_cpa
+        ):
+            bleed = _q2(inp.recent_avg_cpa - inp.break_even_cpa)
+            overrun_pct = _pct(bleed, inp.break_even_cpa)
+            sev: Severity = "critical" if overrun_pct >= Decimal("25.00") else "high"
+            findings.append(
+                BiddingPacingFinding(
+                    code="HIGHEST_VOLUME_CPA_RUNAWAY",
+                    severity=sev,
+                    detail=(
+                        f"HIGHEST_VOLUME avg CPA ({inp.recent_avg_cpa}) exceeds break-even CPA "
+                        f"({inp.break_even_cpa}) by {bleed}/order (+{overrun_pct}%) at {util_pct}% spend."
+                    ),
+                    fix_action=(
+                        f"Audit creative/LP conversion drop first; once >=50 conv/7d, test "
+                        f"COST_PER_RESULT_GOAL <= {inp.break_even_cpa} to halt margin bleed."
+                    ),
+                )
+            )
 
         if inp.bid_strategy == "BID_CAP" and (
             inp.is_bid_limited_flag or util_pct < self._under_delivery_threshold_pct
