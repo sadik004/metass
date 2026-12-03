@@ -531,3 +531,25 @@ def test_chapter1_format_fbc_fbp_13_digit_milliseconds() -> None:
     assert fbp == "fb.1.1796264093123.9988776655"
     assert len(fbc.split(".")[2]) == 13
     assert len(fbp.split(".")[2]) == 13
+
+
+def test_chapter1_wire_event_numeric_value_and_crm_custom_data() -> None:
+    from cortexa.session.chapter1_live_clients import CapiEventPayload, LiveV27CapiVerifier
+    from cortexa.session.chapter1_signal_auditor import sha256_normalized
+
+    ev = CapiEventPayload(
+        event_name="QualifiedLead",
+        event_time=1796265800,
+        event_id="crm_sql_wire_001",
+        action_source="system_generated",
+        user_data={"em": [sha256_normalized("lead@example.com")]},
+        custom_data={
+            "event_source": "crm",
+            "lead_event_source": "Cortexa_CRM",
+            "currency": "USD",
+            "value": Decimal("150.00"),
+        },
+    )
+    wire = LiveV27CapiVerifier._serialize_wire_event(ev)
+    assert wire["custom_data"]["value"] == 150.0
+    assert isinstance(wire["custom_data"]["value"], float)

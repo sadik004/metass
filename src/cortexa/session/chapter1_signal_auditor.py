@@ -218,18 +218,19 @@ def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult
 
         for item in values:
             checked += 1
-            if not isinstance(item, str):
-                findings.append(
-                    UserDataFinding(
-                        field=key,
-                        severity="error",
-                        code="non_string_value",
-                        message=f"Field '{key}' contains non-string value of type {type(item).__name__}.",
-                    )
-                )
-                continue
-
             if key in UNHASHED_META_TRANSPORT_FIELDS:
+                if key in ("lead_id", "fb_login_id") and isinstance(item, int) and not isinstance(item, bool):
+                    continue
+                if not isinstance(item, str):
+                    findings.append(
+                        UserDataFinding(
+                            field=key,
+                            severity="error",
+                            code="non_string_value",
+                            message=f"Field '{key}' contains non-string value of type {type(item).__name__}.",
+                        )
+                    )
+                    continue
                 if SHA256_HEX_RE.match(item.strip().lower()):
                     findings.append(
                         UserDataFinding(
@@ -239,6 +240,17 @@ def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult
                             message=f"Transport field '{key}' must remain unhashed for Meta matching.",
                         )
                     )
+                continue
+
+            if not isinstance(item, str):
+                findings.append(
+                    UserDataFinding(
+                        field=key,
+                        severity="error",
+                        code="non_string_value",
+                        message=f"Field '{key}' contains non-string value of type {type(item).__name__}.",
+                    )
+                )
                 continue
 
             if key in HASHED_USER_DATA_FIELDS and SHA256_HEX_RE.match(item):
@@ -322,8 +334,9 @@ class CustomDataPayload(BaseModel):
 
     currency: str = Field(min_length=3, max_length=3)
     value: Decimal
-    content_type: Literal["product", "product_group"]
-    contents: list[ContentItem] = Field(min_length=1)
+    content_type: Literal["product", "product_group"] | None = None
+    contents: list[ContentItem] | None = None
+    event_source: str | None = None
     num_items: int | None = Field(default=None, ge=1)
 
     @field_validator("currency", mode="before")
@@ -340,6 +353,13 @@ class CustomDataPayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_contents_consistency(self) -> CustomDataPayload:
+        if self.event_source != "crm":
+            if self.content_type is None:
+                raise ValueError("content_type is required for non-CRM custom_data payloads.")
+            if not self.contents:
+                raise ValueError("contents must contain at least 1 item for non-CRM custom_data payloads.")
+        if not self.contents:
+            return self
         computed_items = sum(item.quantity for item in self.contents)
         if self.num_items is not None and self.num_items != computed_items:
             raise ValueError(

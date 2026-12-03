@@ -310,6 +310,21 @@ class LiveV27CapiVerifier:
         self._sleep_fn = sleep_fn
         self._client = client or httpx.Client(base_url=META_GRAPH_V27_BASE, timeout=self._timeout)
 
+    @staticmethod
+    def _serialize_wire_event(event: CapiEventPayload) -> dict[str, Any]:
+        """Serialize event for Meta CAPI HTTP wire, emitting monetary Decimals as JSON numbers."""
+        raw = event.model_dump(mode="json", exclude_none=True)
+        cd = raw.get("custom_data")
+        if isinstance(cd, dict):
+            if "value" in cd and cd["value"] is not None:
+                cd["value"] = float(Decimal(str(cd["value"])))
+            contents = cd.get("contents")
+            if isinstance(contents, list):
+                for item in contents:
+                    if isinstance(item, dict) and item.get("item_price") is not None:
+                        item["item_price"] = float(Decimal(str(item["item_price"])))
+        return raw
+
     def send_and_verify(
         self,
         event: CapiEventPayload,
@@ -328,7 +343,7 @@ class LiveV27CapiVerifier:
                 raise SignalAuditError(f"Blocked CAPI v27.0 send due to custom_data failure: {errs}")
 
         body: dict[str, Any] = {
-            "data": [event.model_dump(mode="json", exclude_none=True)],
+            "data": [self._serialize_wire_event(event)],
             "access_token": self._access_token,
         }
         if test_event_code:
