@@ -154,3 +154,14 @@
 4. **Subagent Cap**: Strictly forbidden for Gate A/B/C, single-file edits, or `pytest`.
 5. **Fresh Chat Per Chapter**: Start each new Chapter in a fresh Antigravity conversation.
 - **Next Up**: Chapter 8.
+
+
+## Chapter 8 (Incrementality, MER/aMER/nCAC, Cannibalization, Lift & P&L Cashflow, 8.1–8.5) — PASSED (5/5, `eb68335`)
+- **Live UI + Pure-Decimal Auditor Fixes (`chapter8_incrementality_mer_auditor.py`)**:
+  - **8.1 Incrementality**: Checked consecutive-period spend-vs-store deltas (catching mid-window spikes), flagged `new_customer_revenue > total_store_revenue` and `1dV > total`, and warned on missing 7dC/1dV breakdown. Verified `Columns: Performance / Customize columns` in live Chrome.
+  - **8.2 MER Ledger**: Flagged `new_customers_count == 0` with spend/new_rev and prevented `SCALE_ECOSYSTEM_HEALTHY` when issues exist.
+  - **8.3 Cannibalization**: Expanded `_INACTIVE_STATUSES` to all 10 non-delivering statuses (`DRAFT..DISAPPROVED`). Verified `Breakdown -> Audience segments` and `Ad Set Audience` drawer.
+  - **8.4 Lift Experiments**: Validated `holdout_pct` in `(0%, 25%]` for both `META_CONVERSION_LIFT` and `DIY_GEO_HOLDOUT`, and promoted `SEVERE_PLATFORM_OVERATTRIBUTION` (`< 0.50`) to failure issue.
+  - **8.5 P&L & Cashflow**: Added `current_cpa == 0.00` + missing/0.00 ROAS telemetry warning and propagated `8.1`/`8.2`/`8.4` failures into `run_audit().scaling_blocked = True`.
+- **Track 2 Spec Synced**: `docs/ch8_meta_api_dashboard_spec.md` + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
+- **Next Up**: Chapter 9.
