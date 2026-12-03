@@ -173,3 +173,91 @@ def test_diagnose_injects_ad_account_id_and_propagates_deprecated_view_gate() ->
     assert out["ok"] is True
     assert out["data"]["chapter2_attribution_audit"]["ad_account_id"] == "act_999"
     assert len(out["data"]["five_gate_preview"]["failed_gates"]) >= 1
+
+
+def test_aem_domain_traffic_permissions_allowlist_and_rogue_domain_fail() -> None:
+    from cortexa.session.chapter2_attribution_auditor import AemDomainInput, Chapter2AttributionAuditor
+
+    auditor = Chapter2AttributionAuditor()
+    # Allowlist disabled -> TRAFFIC_PERMISSIONS_ALLOWLIST_MISSING (high) -> passed=False
+    res_no_allowlist = auditor.audit_aem_domain(
+        AemDomainInput(
+            primary_domain="shop.example.com",
+            domain_verified=True,
+            verification_method="dns_txt",
+            configured_aem_events=["Purchase"],
+            purchase_event_priority_rank=1,
+            pixel_firing_domains=["shop.example.com"],
+            traffic_permissions_allowlist_enabled=False,
+        )
+    )
+    assert res_no_allowlist.passed is False
+    assert any(f.code == "TRAFFIC_PERMISSIONS_ALLOWLIST_MISSING" for f in res_no_allowlist.findings)
+
+    # Rogue domain not in allowed_domains -> UNVERIFIED_FIRING_DOMAINS (high) -> passed=False
+    res_rogue = auditor.audit_aem_domain(
+        AemDomainInput(
+            primary_domain="shop.example.com",
+            domain_verified=True,
+            verification_method="dns_txt",
+            configured_aem_events=["Purchase"],
+            purchase_event_priority_rank=1,
+            pixel_firing_domains=["shop.example.com", "rogue-staging.example.com"],
+            traffic_permissions_allowlist_enabled=True,
+            allowed_domains=["shop.example.com"],
+        )
+    )
+    assert res_rogue.passed is False
+    assert res_rogue.unauthorized_firing_domains == ["rogue-staging.example.com"]
+    assert any(f.code == "UNVERIFIED_FIRING_DOMAINS" and f.severity == "high" for f in res_rogue.findings)
+
+
+def test_meta_marketing_api_client_retry_fast_fail_pagination_and_windows() -> None:
+    import httpx
+    import pytest
+    from cortexa.session.chapter2_live_clients import ExternalApiError, MetaMarketingApiClient
+
+    attempts = {"insights": 0, "adsets": 0}
+    slept: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/insights"):
+            attempts["insights"] += 1
+            if attempts["insights"] == 1:
+                return httpx.Response(429, json={"error": {"code": 4, "message": "Rate limit", "fbtrace_id": "T1"}})
+            if attempts["insights"] == 2:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"spend": "100.50", "actions": []}],
+                        "paging": {"cursors": {"after": "CUR2"}, "next": "https://graph.facebook.com/next"},
+                    },
+                )
+            return httpx.Response(200, json={"data": [{"spend": "200.25", "actions": []}]})
+        if request.url.path.endswith("/owned_domains"):
+            return httpx.Response(403, json={"error": {"code": 200, "message": "Missing permission", "fbtrace_id": "T403"}})
+        if request.url.path.endswith("/adsets"):
+            attempts["adsets"] += 1
+            return httpx.Response(200, json={"data": [{"id": "1", "name": "AdSet1", "status": "PAUSED", "attribution_spec": []}]})
+        return httpx.Response(404)
+
+    client = MetaMarketingApiClient(
+        access_token="EAATest",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=2,
+        sleep_ms_fn=slept.append,
+    )
+    rows = client.get_account_insights("315927032853094")
+    assert [r.spend for r in rows] == [Decimal("100.50"), Decimal("200.25")]
+    assert len(slept) == 1
+
+    with pytest.raises(ExternalApiError) as exc_info:
+        client.get_owned_domains("1681207548938914")
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.fbtrace_id == "T403"
+
+    with pytest.raises(ValueError, match="Deprecated Meta attribution windows"):
+        client.get_account_insights("315927032853094", attribution_windows=["7d_click", "7d_view"])
+
+    adsets = client.get_adsets_attribution("act_315927032853094")
+    assert len(adsets) == 1 and adsets[0].status == "PAUSED"

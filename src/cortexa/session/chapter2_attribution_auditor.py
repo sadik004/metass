@@ -64,6 +64,8 @@ class AemDomainInput(BaseModel):
     value_optimization_enabled: bool = False
     pixel_firing_domains: list[str] = Field(default_factory=list)
     business_manager_owner_matched: bool = True
+    traffic_permissions_allowlist_enabled: bool = True
+    allowed_domains: list[str] = Field(default_factory=list)
 
 
 class OfflineCrmPipelineInput(BaseModel):
@@ -415,6 +417,15 @@ class Chapter2AttributionAuditor:
                     fix_action="Transfer domain verification ownership to the client's Business Manager and grant partner access.",
                 )
             )
+        if not inp.traffic_permissions_allowlist_enabled:
+            findings.append(
+                PillarFinding(
+                    code="TRAFFIC_PERMISSIONS_ALLOWLIST_MISSING",
+                    severity="high",
+                    detail="Events Manager Traffic Permissions Allow List is disabled; rogue domains can pollute the dataset.",
+                    fix_action="Enable Traffic Permissions Allow List in Events Manager and restrict to verified store/checkout domains.",
+                )
+            )
 
         lower_events = [e.strip().lower() for e in inp.configured_aem_events]
         if "purchase" not in lower_events:
@@ -436,16 +447,27 @@ class Chapter2AttributionAuditor:
                 )
             )
 
+        normalized_allowlist: set[str] = {
+            d.strip().lower().removeprefix("www.")
+            for d in inp.allowed_domains
+            if d.strip()
+        }
+        if primary:
+            normalized_allowlist.add(primary)
+
         for raw_dom in inp.pixel_firing_domains:
             dom = raw_dom.strip().lower().removeprefix("www.")
-            if dom and dom != primary and not dom.endswith(f".{primary}"):
+            if not dom:
+                continue
+            allowed = any(dom == a or dom.endswith(f".{a}") for a in normalized_allowlist)
+            if not allowed:
                 unauthorized.append(dom)
 
         if unauthorized:
             findings.append(
                 PillarFinding(
                     code="UNVERIFIED_FIRING_DOMAINS",
-                    severity="medium",
+                    severity="high",
                     detail=f"Pixel firing on external/unallowlisted domain(s): {', '.join(unauthorized)}.",
                     fix_action="Restrict Events Manager Traffic Permissions to your verified domain allowlist.",
                 )

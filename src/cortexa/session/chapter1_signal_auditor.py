@@ -6,7 +6,7 @@ import random
 import re
 import time
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal, Mapping
+from typing import Any, ClassVar, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -44,6 +44,7 @@ class StoreOrderSample(BaseModel):
 
 
 class TestEventObservation(BaseModel):
+    __test__: ClassVar[bool] = False
     model_config = ConfigDict(frozen=True)
 
     event_name: str
