@@ -5,7 +5,7 @@
 ---
 
 ## 1. Core SaaS / MCP Modules Covered
-- **Engine**: [chapter4_bidding_pacing_auditor.py](file:///e:/Automata/src/cortexa/session/chapter4_bidding_pacing_auditor.py) (`Chapter4BiddingPacingAuditor`)
+- **Engine**: `chapter4_bidding_pacing_auditor.py` (`Chapter4BiddingPacingAuditor`, repo `src/cortexa/session/chapter4_bidding_pacing_auditor.py`)
 - **Router**: `MetaHospitalMcpRouter.diagnose_chapter4_bidding_pacing()`
 - **Math Contract**: Strict `Decimal` (`ROUND_HALF_UP`, zero binary `float`, finite bounds validated via Pydantic v2).
 
@@ -40,5 +40,12 @@
 
 ### 2.5 Pacing Control, Midnight Burn, Budget Scheduling & Silent ASL Pause
 - **Probabilistic Flex**: `175.00%` daily flex (`210.00%` when `adset_budget_sharing_enabled=True`) bounded by `7x` Sunday–Saturday weekly cap.
-- **Pacing Findings**: `ACCELERATED_DELIVERY_BURNOUT` (`critical`), `MIDNIGHT_PACING_SPEND_SPIKE` (`high` when `00:00–04:00` burn `>= 40.00%`), `DAILY_FLEX_LIMIT_EXCEEDED` (`high`), `WEEKLY_7X_CAP_BREACHED` (`high`), `ACCOUNT_SPENDING_LIMIT_IMMINENT` (`critical` at `>= 90.00%` ASL — warns of silent pause at `100%` while campaigns still display `Active`).
+- **Graph API v27.0 & MCP Contracts**:
+  - `GET /v27.0/{ad_set_id}?fields=bid_strategy,daily_budget,bid_amount,roas_average_floor` (`daily_budget` & `bid_amount` in minor currency units `/ 100`; `roas_average_floor` in basis/minor units).
+  - `GET /v27.0/{campaign_id}?fields=bid_adjustments,value_rules` for Value Rules telemetry.
+  - `GET /v27.0/{ad_account_id}/insights?breakdowns=hourly_stats_aggregated_by_advertiser_time_zone` for `00:00–04:00` midnight burn detection.
+  - `GET /v27.0/{ad_account_id}?fields=spend_cap,amount_spent` for Account Spending Limit (ASL) ratio.
+  - **UI-Only / Playwright-Observed Boundary**: Business Verification & account-tenure lock popovers (`ROAS goal` / `Maximize value of conversions` greyed-out eligibility) are NOT exposed reliably in Graph read schemas and MUST be verified via Playwright UI hover/snapshot.
+  - **Phase 2 HITL Mutation Safety**: All live bid/budget write operations are **PAUSED-by-default**, require explicit human approval, enforce a **7-day cooldown** (`days_since_last_bid_edit >= 7`) on goal-based strategies, and execute inside a **Saga rollback** wrapper.
+- **Pacing Findings**: `ACCELERATED_DELIVERY_BURNOUT` (`critical`), `MIDNIGHT_PACING_SPEND_SPIKE` (`high` when `00:00–04:00` burn `>= 40.00%`), `DAILY_FLEX_LIMIT_EXCEEDED` (`high`), `WEEKLY_7X_CAP_BREACHED` (`high`), `ACCOUNT_SPENDING_LIMIT_IMMINENT` (**two-tier**: `high` at `90.00%–97.99%` ASL, `critical` at `>= 98.00%` ASL — warns of silent pause at `100%` while campaigns still display `Active`).
 - **Budget Schedule Guardrails**: Enforces `DAILY` budget, `>= 3h` window, `<= 8.00x` multiplier, `<= 50` periods, and mandatory ROAS/Cost floor on `> 2x` surges.
