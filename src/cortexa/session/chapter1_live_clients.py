@@ -17,6 +17,7 @@ from cortexa.session.chapter1_signal_auditor import (
 
 GTM_V2_BASE_URL = "https://tagmanager.googleapis.com/tagmanager/v2"
 META_GRAPH_V27_BASE = "https://graph.facebook.com/v27.0"
+META_RATE_LIMIT_ERROR_CODES: frozenset[int] = frozenset({4, 17, 613, 80000, 80003, 80004})
 
 KNOWN_TRACKER_HOST_TOKENS: tuple[str, ...] = (
     "googletagmanager.com",
@@ -94,10 +95,11 @@ class GtmApiV2Client:
             raise ExternalApiError(f"Expected JSON object from GTM API {path}.")
         return data
 
-    def _list_paginated(self, path: str, item_key: str) -> list[dict[str, Any]]:
+    def _list_paginated(self, path: str, item_key: str, max_pages: int = 100) -> list[dict[str, Any]]:
         collected: list[dict[str, Any]] = []
+        seen_tokens: set[str] = set()
         page_token: str | None = None
-        while True:
+        for _ in range(max_pages):
             params = {"pageToken": page_token} if page_token else None
             payload = self._get_json(path, params=params)
             items = payload.get(item_key, [])
@@ -106,7 +108,11 @@ class GtmApiV2Client:
             next_token = payload.get("nextPageToken")
             if not isinstance(next_token, str) or not next_token.strip():
                 break
-            page_token = next_token.strip()
+            cleaned = next_token.strip()
+            if cleaned in seen_tokens:
+                break
+            seen_tokens.add(cleaned)
+            page_token = cleaned
         return collected
 
     def list_tags(self, account_id: str, container_id: str, workspace_id: str) -> list[dict[str, Any]]:
@@ -340,6 +346,17 @@ class LiveV27CapiVerifier:
                         status_code=resp.status_code,
                         payload=resp.text,
                     )
+                if resp.status_code == 400:
+                    try:
+                        err_code = (resp.json().get("error") or {}).get("code")
+                    except ValueError:
+                        err_code = None
+                    if err_code in META_RATE_LIMIT_ERROR_CODES:
+                        raise ExternalApiError(
+                            f"Retryable Meta rate-limit code {err_code} on HTTP 400.",
+                            status_code=400,
+                            payload=resp.text,
+                        )
                 resp.raise_for_status()
                 data = resp.json()
                 if not isinstance(data, dict):
