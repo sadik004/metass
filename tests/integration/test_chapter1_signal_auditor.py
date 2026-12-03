@@ -520,3 +520,14 @@ def test_chapter1_unhashed_meta_transport_fields_allowed() -> None:
     bad_res = auditor.audit_user_data_payload({"fbc": sha256_normalized("fb.1.1796264093.IwAR2")})
     assert bad_res.valid is False
     assert bad_res.findings[0].code == "hashed_transport_field"
+
+
+def test_chapter1_format_fbc_fbp_13_digit_milliseconds() -> None:
+    from cortexa.session.chapter1_signal_auditor import format_fbc, format_fbp
+
+    fbc = format_fbc("IwAR2ExamCh2Graph99", epoch_ms=1796264093123)
+    fbp = format_fbp(random_id=9988776655, epoch_ms=1796264093123)
+    assert fbc == "fb.1.1796264093123.IwAR2ExamCh2Graph99"
+    assert fbp == "fb.1.1796264093123.9988776655"
+    assert len(fbc.split(".")[2]) == 13
+    assert len(fbp.split(".")[2]) == 13

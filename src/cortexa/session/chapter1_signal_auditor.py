@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Mapping
 
@@ -185,6 +187,22 @@ def sha256_normalized(raw_value: str) -> str:
     """Normalize (trim + lowercase) and return 64-char lowercase SHA-256 hex."""
     normalized = raw_value.strip().lower()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def format_fbc(fbclid: str, epoch_ms: int | None = None) -> str:
+    """Build Meta _fbc cookie value using 13-digit epoch milliseconds (fb.1.<ms>.<fbclid>)."""
+    cleaned = fbclid.strip()
+    if not cleaned:
+        raise ValueError("fbclid must not be empty.")
+    ts_ms = epoch_ms if epoch_ms is not None else int(time.time() * 1000)
+    return f"fb.1.{ts_ms}.{cleaned}"
+
+
+def format_fbp(random_id: int | None = None, epoch_ms: int | None = None) -> str:
+    """Build Meta _fbp cookie value using 13-digit epoch milliseconds (fb.1.<ms>.<rand>)."""
+    ts_ms = epoch_ms if epoch_ms is not None else int(time.time() * 1000)
+    rand = random_id if random_id is not None else random.randint(1_000_000_000, 9_999_999_999)
+    return f"fb.1.{ts_ms}.{rand}"
 
 
 def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult:
