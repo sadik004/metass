@@ -165,3 +165,13 @@
   - **8.5 P&L & Cashflow**: Added `current_cpa == 0.00` + missing/0.00 ROAS telemetry warning and propagated `8.1`/`8.2`/`8.4` failures into `run_audit().scaling_blocked = True`.
 - **Track 2 Spec Synced**: `docs/ch8_meta_api_dashboard_spec.md` + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
 - **Next Up**: Chapter 9.
+
+
+## Chapter 9 (Morning Triage, Optimization Cadence, Executive Dashboard, Panic Handling & 50-Pt Scorecard, 9.1–9.5) — PASSED (5/5, `4b20659`)
+- **Live UI + Pure-Decimal Auditor Fixes (`chapter9_ops_dashboard_auditor.py`)**:
+  - **9.1 Morning Triage**: Flagged `yesterday_new_customer_revenue > yesterday_backend_revenue`, added zero-`target_cpa` warning and `3d > 7d` telemetry integrity warning. Verified `Billing & payments` via `All tools` fallback.
+  - **9.2 Optimization Cadence**: Killed 0-purchase `SANDBOX` ads at `>= 2x target_cpa` regardless of Hook/CTR; blocked `SCALE_20PCT` on unprofitable `MAIN` ads (`cpa_7d > break_even_cpa`), non-midnight hours, or missing Post ID preservation.
+  - **9.3 Executive Dashboard & 9.4 Panic Handling**: Preserved inactive Stop-Loss warning before `METRIC_ANOMALY_INVESTIGATE` early return and failed `rolling_7d_roas == 0.00 & target_roas == 0.00`.
+  - **9.5 50-Point Scorecard**: Warned when any of `1..50` points are omitted and propagated `9.2`/`9.3`/`9.4` failures into `run_audit().scaling_blocked = True`.
+- **Track 2 Spec**: Saved to `docs/ch9_meta_api_dashboard_spec.md` & mirrored to `G:\My Drive\Meta\Automata` (Web Gemini Google Doc append timed out twice; sync to `SaaS MCP Software` in a fresh Web Gemini chat).
+- **Next Up**: Chapter 10.
