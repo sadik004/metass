@@ -393,7 +393,7 @@ class MetaAdsUiNavigator:
                     "'Publish draft items?' modal appeared, but '[role=\"dialog\"] :text-is(\"Close\")' was not clickable."
                 )
 
-        await asyncio.sleep(0.35)
+        await self._wait_dom_settled(page, quiet_ms=240, timeout_ms=1600)
         return {
             "ok": True,
             "drawer_closed": True,
@@ -447,7 +447,7 @@ class MetaAdsUiNavigator:
                     break
             await asyncio.sleep(0.20)
 
-        await asyncio.sleep(0.35)
+        await self._wait_dom_settled(page, quiet_ms=240, timeout_ms=1600)
         return {
             "ok": True,
             "tab_name": tab_name,
@@ -513,45 +513,184 @@ class MetaAdsUiNavigator:
                 break
             await asyncio.sleep(0.18)
 
+        used_all_tools = False
+        if ready_selector is None:
+            all_tools_selectors = (
+                '[aria-label*="All tools" i]',
+                '[role="button"]:has-text("All tools")',
+                'button:has-text("All tools")',
+            )
+            for at_sel in all_tools_selectors:
+                at_loc = page.locator(at_sel)
+                at_cnt = await at_loc.count()
+                clicked_at = False
+                for idx in range(min(at_cnt, 6)):
+                    cand = at_loc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    box = await cand.bounding_box()
+                    if not box or box["width"] < 20.0 or box["height"] < 20.0:
+                        continue
+                    cx, cy = self._human_box_point(box)
+                    check = await self._mgr._verify_unoccluded_target(
+                        cand, cx, cy, min_width=20.0, min_height=20.0
+                    )
+                    if check.get("ok"):
+                        await self._mgr._async_click(
+                            session_id,
+                            x=cx,
+                            y=cy,
+                            label="CLICK: All tools menu",
+                            timeout_ms=min(timeout_ms, 6000),
+                        )
+                        used_all_tools = True
+                        clicked_at = True
+                        await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
+                        break
+                if clicked_at:
+                    break
+            if not used_all_tools:
+                txt_loc = await self._first_visible(page, ':text-is("All tools")')
+                if txt_loc is not None:
+                    box = await txt_loc.bounding_box()
+                    if box and box["height"] >= 10.0:
+                        icon_x = 28.0 if box["x"] >= 45.0 else (box["x"] + box["width"] * 0.5)
+                        icon_y = box["y"] + box["height"] * 0.5
+                        await self._mgr._async_click(
+                            session_id,
+                            x=icon_x,
+                            y=icon_y,
+                            label="CLICK: All tools rail icon",
+                            timeout_ms=min(timeout_ms, 6000),
+                        )
+                        used_all_tools = True
+                        await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
+
+            if used_all_tools:
+                alias_names = [item_text]
+                if item_text.strip().lower() == "billing":
+                    alias_names.extend(["Billing & payments", "Billing and payments"])
+                expanded_candidates: list[str] = []
+                for name in alias_names:
+                    expanded_candidates.extend([
+                        f'[role="dialog"] [aria-label="{name}"]',
+                        f'[role="dialog"] [role="link"]:has-text("{name}")',
+                        f'[role="dialog"] [role="menuitem"]:has-text("{name}")',
+                        f'[role="dialog"] :text-is("{name}")',
+                        f'[role="link"]:has-text("{name}")',
+                        f':text-is("{name}")',
+                    ])
+                ready_box: dict[str, float] | None = None
+                for sel in expanded_candidates:
+                    loc = page.locator(sel)
+                    cnt = await loc.count()
+                    for idx in range(min(cnt, 8)):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        if hasattr(cand, "scroll_into_view_if_needed"):
+                            await cand.scroll_into_view_if_needed(timeout=2000)
+                        box = await cand.bounding_box()
+                        if not box or box["width"] <= min_width or box["height"] < 14.0:
+                            continue
+                        cx, cy = self._human_box_point(box)
+                        check = await self._mgr._verify_unoccluded_target(
+                            cand, cx, cy, min_width=min_width, min_height=14.0
+                        )
+                        if check.get("ok"):
+                            ready_selector = sel
+                            ready_box = box
+                            break
+                    if ready_selector is not None:
+                        break
+
         if ready_selector is None:
             raise TimeoutError(
                 f"Left-nav item '{item_text}' did not expand unoccluded (width > {min_width}px) within {timeout_ms}ms."
             )
 
-        await self._mgr._async_click(
-            session_id,
-            selector=ready_selector,
-            label=f"NAV: {item_text}",
-            timeout_ms=timeout_ms,
-        )
-        await asyncio.sleep(0.60)
+        if used_all_tools and ready_box is not None:
+            cx, cy = self._human_box_point(ready_box)
+            await self._mgr._async_click(
+                session_id,
+                x=cx,
+                y=cy,
+                label=f"NAV: {item_text}",
+                timeout_ms=timeout_ms,
+            )
+        else:
+            await self._mgr._async_click(
+                session_id,
+                selector=ready_selector,
+                label=f"NAV: {item_text}",
+                timeout_ms=timeout_ms,
+            )
+        await self._wait_dom_settled(page, quiet_ms=240, timeout_ms=2200)
         return {
             "ok": True,
             "item_text": item_text,
             "selector": ready_selector,
             "url": page.url,
-            "expanded_via_hover": True,
+            "expanded_via_hover": not used_all_tools,
+            "used_all_tools": used_all_tools,
         }
+
+    async def _wait_dom_settled(
+        self,
+        page: Page,
+        *,
+        quiet_ms: int = 220,
+        timeout_ms: int = 1800,
+        poll_s: float = 0.08,
+    ) -> bool:
+        """Wait until DOM text/node count stops mutating for quiet_ms (bounded by timeout_ms)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (timeout_ms / 1000.0)
+        quiet_s = quiet_ms / 1000.0
+        last_sig: tuple[int, int] | None = None
+        stable_since = loop.time()
+
+        while loop.time() < deadline:
+            try:
+                sig_raw = await page.evaluate(
+                    "() => [document.body ? document.body.innerText.length : 0, document.getElementsByTagName('*').length]"
+                )
+                if not isinstance(sig_raw, (list, tuple)) or len(sig_raw) < 2:
+                    return True
+                sig = (int(sig_raw[0]), int(sig_raw[1]))
+            except (PlaywrightError, TypeError, ValueError, IndexError, AttributeError):
+                return True
+
+            now = loop.time()
+            if sig == last_sig:
+                if (now - stable_since) >= quiet_s:
+                    return True
+            else:
+                last_sig = sig
+                stable_since = now
+            await asyncio.sleep(poll_s)
+        return False
 
     async def open_breakdown_and_search(
         self,
         session_id: str,
         query: str,
         *,
+        search_wait_ms: int = 1800,
         timeout_ms: int = 12000,
     ) -> dict[str, Any]:
-        """Dismiss Create view, open toolbar Breakdown, wait for Search input, and human-type query."""
+        """Dismiss Create view, settle toolbar, open Breakdown, and use Search or direct-menu fallback."""
         page = self._page(session_id)
         dismiss_res = await self.dismiss_create_view(session_id)
         if dismiss_res.get("dismissed"):
-            await asyncio.sleep(0.45)
+            await self._wait_dom_settled(page, quiet_ms=200, timeout_ms=1200)
 
-        # Wait briefly if a page/table "Loading..." spinner is still covering the toolbar
         pre_deadline = asyncio.get_running_loop().time() + min(4.0, timeout_ms / 1000.0)
         while asyncio.get_running_loop().time() < pre_deadline:
             if not await self._has_visible(page, ':text-is("Loading...")'):
                 break
-            await asyncio.sleep(0.20)
+            await asyncio.sleep(0.18)
+        await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=1600)
 
         breakdown_selectors = (
             '[role="button"][aria-haspopup="menu"]:has-text("Breakdown")',
@@ -560,51 +699,63 @@ class MetaAdsUiNavigator:
             ':text-is("Breakdown")',
         )
         clicked = False
-        for sel in breakdown_selectors:
-            loc = await self._first_visible(page, sel)
-            if loc is not None:
-                box = await loc.bounding_box()
-                if box and box["width"] >= 20.0 and box["height"] >= 20.0:
-                    if hasattr(loc, "scroll_into_view_if_needed"):
-                        await loc.scroll_into_view_if_needed(timeout=3000)
-                        box = await loc.bounding_box() or box
-                    cx, cy = self._human_box_point(box)
-                    await self._mgr._async_click(
-                        session_id,
-                        x=cx,
-                        y=cy,
-                        label="CLICK: Toolbar Breakdown",
-                        timeout_ms=min(timeout_ms, 8000),
-                    )
-                    clicked = True
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                for sel in breakdown_selectors:
+                    loc = await self._first_visible(page, sel)
+                    if loc is not None:
+                        box = await loc.bounding_box()
+                        if box and box["width"] >= 20.0 and box["height"] >= 20.0:
+                            if hasattr(loc, "scroll_into_view_if_needed"):
+                                await loc.scroll_into_view_if_needed(timeout=3000)
+                                box = await loc.bounding_box() or box
+                            cx, cy = self._human_box_point(box)
+                            await self._mgr._async_click(
+                                session_id,
+                                x=cx,
+                                y=cy,
+                                label="CLICK: Toolbar Breakdown",
+                                timeout_ms=min(timeout_ms, 8000),
+                            )
+                            clicked = True
+                            break
+                if clicked:
+                    last_err = None
                     break
+            except (PlaywrightError, RuntimeError) as exc:
+                last_err = exc
+                if attempt == 0:
+                    await self._wait_dom_settled(page, quiet_ms=260, timeout_ms=1500)
+                    continue
+                raise
 
+        if last_err is not None:
+            raise last_err
         if not clicked:
             raise RuntimeError("Could not find visible toolbar 'Breakdown' button.")
 
+        await self._wait_dom_settled(page, quiet_ms=180, timeout_ms=1200)
+
         search_sel = 'input[placeholder="Search"]'
-        deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0)
+        loop = asyncio.get_running_loop()
+        search_deadline = loop.time() + (search_wait_ms / 1000.0)
         search_ready = False
-        while asyncio.get_running_loop().time() < deadline:
+        while loop.time() < search_deadline:
             if await self._has_visible(page, search_sel):
-                loading_vis = await self._has_visible(page, ':text-is("Loading...")')
-                if not loading_vis:
+                if not await self._has_visible(page, ':text-is("Loading...")'):
                     search_ready = True
                     break
-            await asyncio.sleep(0.20)
+            await asyncio.sleep(0.12)
 
-        if not search_ready:
-            raise TimeoutError(
-                f"Breakdown search input '{search_sel}' did not finish loading within {timeout_ms}ms."
+        if search_ready:
+            await self._mgr._async_type_text(
+                session_id,
+                query,
+                selector=search_sel,
+                clear_first=True,
             )
-
-        await self._mgr._async_type_text(
-            session_id,
-            query,
-            selector=search_sel,
-            clear_first=True,
-        )
-        await asyncio.sleep(0.45)
+            await self._wait_dom_settled(page, quiet_ms=200, timeout_ms=1200)
 
         matches: list[str] = await page.evaluate(
             """(q) => {
@@ -630,7 +781,8 @@ class MetaAdsUiNavigator:
             "ok": True,
             "query": query,
             "matches": matches,
-            "typed_human": True,
+            "typed_human": search_ready,
+            "direct_menu": not search_ready,
         }
 
     async def scroll_drawer_to_text(
@@ -1005,6 +1157,7 @@ class MetaAdsUiNavigator:
                     "scrolls_used": scroll_res["scrolls_used"],
                     "box": scroll_res["box"],
                     "snippet": snippet,
+                    "summary": snippet[:160],
                 }
             return captured
 
