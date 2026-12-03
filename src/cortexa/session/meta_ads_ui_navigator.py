@@ -7,8 +7,18 @@ Strictly read-only / non-destructive navigation helpers wrapping LiveMCPSessionM
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+import logging
 import random
 from typing import Any, Literal, Protocol
+
+try:
+    from playwright.async_api import Error as PlaywrightError
+except ImportError:  # pragma: no cover - defensive fallback
+    PlaywrightError = RuntimeError  # type: ignore[misc,assignment]
+
+logger = logging.getLogger(__name__)
 
 TableTabName = Literal["Campaigns", "Ad sets", "Ads"]
 
@@ -629,18 +639,16 @@ class MetaAdsUiNavigator:
         drawer_x_ratio: float = 0.62,
         drawer_y_ratio: float = 0.50,
     ) -> dict[str, Any]:
-        """Organically WheelEvent-scroll Meta's center Edit drawer pane until target text is in view."""
+        """Organically WheelEvent-scroll Meta's center Edit drawer pane with step jitter."""
         page = self._page(session_id)
+        rng = self._rng_instance()
         vp_w, vp_h = await self._mgr._get_viewport_size(page)
-        pane_x = vp_w * drawer_x_ratio
-        pane_y = vp_h * drawer_y_ratio
         margin_y = 32.0
         min_pane_x = vp_w * 0.16
         max_pane_x = vp_w * 0.72
 
-        locator = page.get_by_text(text, exact=exact)
-
-        for step in range(max_scrolls + 1):
+        async def _find_center_pane_match() -> dict[str, float] | None:
+            locator = page.get_by_text(text, exact=exact)
             count = await locator.count()
             for idx in range(min(count, 10)):
                 cand = locator.nth(idx)
@@ -649,30 +657,53 @@ class MetaAdsUiNavigator:
                 box = await cand.bounding_box()
                 if (
                     box
+                    and box["width"] >= 2.0
+                    and box["height"] >= 2.0
                     and min_pane_x <= box["x"] < max_pane_x
                     and box["y"] >= margin_y
                     and (box["y"] + box["height"]) <= (vp_h - margin_y)
                 ):
                     return {
-                        "ok": True,
-                        "found": True,
-                        "text": text,
-                        "scrolls_used": step,
-                        "bbox": {
-                            "x": round(box["x"], 1),
-                            "y": round(box["y"], 1),
-                            "width": round(box["width"], 1),
-                            "height": round(box["height"], 1),
-                        },
+                        "x": round(box["x"], 1),
+                        "y": round(box["y"], 1),
+                        "width": round(box["width"], 1),
+                        "height": round(box["height"], 1),
                     }
+            return None
 
-            if step < max_scrolls:
-                await self._mgr._async_human_wheel_scroll(
-                    session_id,
-                    delta_y=step_delta_y,
-                    x=pane_x if step == 0 else None,
-                    y=pane_y if step == 0 else None,
-                )
+        initial_box = await _find_center_pane_match()
+        if initial_box is not None:
+            return {
+                "ok": True,
+                "found": True,
+                "text": text,
+                "scrolls_used": 0,
+                "bbox": initial_box,
+                "box": initial_box,
+            }
+
+        for step in range(1, max_scrolls + 1):
+            jittered_delta = round(step_delta_y * rng.uniform(0.75, 1.25), 1)
+            scroll_x = round(vp_w * rng.uniform(max(0.38, drawer_x_ratio - 0.14), min(0.68, drawer_x_ratio + 0.06)), 1)
+            scroll_y = round(vp_h * rng.uniform(max(0.38, drawer_y_ratio - 0.08), min(0.64, drawer_y_ratio + 0.12)), 1)
+            await self._mgr._async_human_wheel_scroll(
+                session_id,
+                delta_y=jittered_delta,
+                x=scroll_x if step == 1 else None,
+                y=scroll_y if step == 1 else None,
+            )
+            await asyncio.sleep(rng.uniform(0.16, 0.38))
+
+            matched_box = await _find_center_pane_match()
+            if matched_box is not None:
+                return {
+                    "ok": True,
+                    "found": True,
+                    "text": text,
+                    "scrolls_used": step,
+                    "bbox": matched_box,
+                    "box": matched_box,
+                }
 
         return {
             "ok": False,
@@ -680,4 +711,322 @@ class MetaAdsUiNavigator:
             "text": text,
             "scrolls_used": max_scrolls,
             "bbox": None,
+            "box": None,
         }
+
+    def _rng_instance(self) -> random.Random:
+        rng = getattr(self, "_rng", None)
+        if rng is None:
+            rng = random.Random()
+            self._rng = rng
+        return rng
+
+    async def _extract_card_snippet(
+        self,
+        page: Any,
+        text: str,
+        *,
+        exact: bool = False,
+        max_chars: int = 320,
+    ) -> str:
+        """Extract clean innerText from the enclosing Meta card around a visible center-pane label."""
+        vp_w, _ = await self._mgr._get_viewport_size(page)
+        locator = page.get_by_text(text, exact=exact)
+        count = await locator.count()
+        for idx in range(min(count, 10)):
+            cand = locator.nth(idx)
+            if not await cand.is_visible():
+                continue
+            box = await cand.bounding_box()
+            if not box or box["width"] < 2.0 or box["height"] < 2.0:
+                continue
+            if not (vp_w * 0.16 <= box["x"] < vp_w * 0.72):
+                continue
+            raw_text: str = await cand.evaluate(
+                """(el) => {
+                    let node = el;
+                    for (let depth = 0; depth < 7 && node && node.parentElement; depth++) {
+                        const parent = node.parentElement;
+                        const rect = parent.getBoundingClientRect();
+                        if (rect.height >= 80 && rect.height <= 680 && rect.width >= 320) {
+                            node = parent;
+                            if (rect.height >= 140) break;
+                        } else {
+                            node = parent;
+                        }
+                    }
+                    return (node.innerText || el.innerText || "").replace(/\\s+/g, " ").trim();
+                }"""
+            )
+            return raw_text[:max_chars]
+        return ""
+
+    async def switch_to_ad_panel(
+        self,
+        session_id: str,
+        *,
+        ad_name: str | None = None,
+        wait_text: str = "Ad setup",
+        timeout_ms: int = 20000,
+    ) -> dict[str, Any]:
+        """Advance to the Ad panel via left drawer tree (ad_name) or footer Next, then wait for hydration."""
+        page = self._page(session_id)
+        used_path = ""
+
+        if ad_name:
+            ad_tree_selectors = (
+                f'[role="treeitem"]:has-text("{ad_name}")',
+                f':text-is("{ad_name}")',
+            )
+            for sel in ad_tree_selectors:
+                if await self._has_visible(page, sel):
+                    await self._mgr._async_click(
+                        session_id,
+                        selector=sel,
+                        label=f"CLICK: Tree {ad_name}",
+                        timeout_ms=8000,
+                    )
+                    used_path = f"left_tree:{sel}"
+                    break
+
+        if not used_path:
+            next_selectors = (
+                '[role="button"] :text-is("Next")',
+                'button:has-text("Next")',
+                ':text-is("Next")',
+            )
+            for sel in next_selectors:
+                if await self._has_visible(page, sel):
+                    await self._mgr._async_click(
+                        session_id,
+                        selector=sel,
+                        label="CLICK: Drawer Next -> Ad",
+                        timeout_ms=8000,
+                    )
+                    used_path = f"footer_next:{sel}"
+                    break
+
+        if not used_path:
+            tree_items = page.locator('[role="treeitem"]')
+            item_count = await tree_items.count()
+            for idx in range(item_count):
+                item = tree_items.nth(idx)
+                if not await item.is_visible():
+                    continue
+                label_text = (await item.inner_text()).strip()
+                lower_label = label_text.lower()
+                if "ad set" in lower_label or "campaign" in lower_label:
+                    continue
+                if "ad" in lower_label:
+                    box = await item.bounding_box()
+                    if box and box["width"] >= 10.0 and box["height"] >= 10.0:
+                        await self._mgr._async_click(
+                            session_id,
+                            x=box["x"] + box["width"] * 0.5,
+                            y=box["y"] + box["height"] * 0.5,
+                            label=f"CLICK: Tree Ad ({label_text[:28]})",
+                            timeout_ms=8000,
+                        )
+                        used_path = f"left_tree_scan:{label_text[:40]}"
+                        break
+
+        if not used_path:
+            raise RuntimeError(
+                "Neither left-tree Ad node nor footer 'Next' button was visible in Edit drawer."
+            )
+
+        ready = await self._wait_for_visible_text(page, wait_text, timeout_ms=timeout_ms)
+        if not ready:
+            raise TimeoutError(
+                f"Switched via {used_path}, but Ad panel text '{wait_text}' did not appear within {timeout_ms}ms."
+            )
+
+        return {
+            "ok": True,
+            "panel": "ad",
+            "navigation_path": used_path,
+            "hydrated_text": wait_text,
+        }
+
+    @asynccontextmanager
+    async def ads_manager_session(
+        self,
+        act_id: str,
+        *,
+        cdp_url: str = "http://127.0.0.1:9224",
+        force_reload: bool = False,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Open/reuse a Meta Ads Manager CDP session, land cleanly on Campaigns, and guarantee cleanup."""
+        numeric_act_id = act_id.strip().removeprefix("act_")
+        campaigns_url = (
+            f"https://adsmanager.facebook.com/adsmanager/manage/campaigns?act={numeric_act_id}"
+        )
+
+        open_res = await self._mgr._async_open_session(
+            campaigns_url,
+            cdp_url=cdp_url,
+            force_reload=force_reload,
+        )
+        session_id = str(open_res["session_id"])
+        page = self._page(session_id)
+
+        try:
+            current_url = (page.url or "").lower()
+            on_non_campaigns_spa = (
+                "adsmanager.facebook.com" in current_url
+                and "/manage/campaigns" not in current_url
+                and "/manage/adsets" not in current_url
+                and "/manage/ads" not in current_url
+            )
+            if on_non_campaigns_spa:
+                navigated_via_spa = False
+                try:
+                    await self.navigate_left_nav(session_id, "Campaigns")
+                    navigated_via_spa = True
+                except (RuntimeError, TimeoutError, PlaywrightError) as exc:
+                    logger.warning(
+                        "Left-nav SPA return to Campaigns failed from %s (%s); falling back to navigate.",
+                        page.url,
+                        exc,
+                    )
+                if not navigated_via_spa:
+                    await self._mgr._async_navigate(session_id, campaigns_url)
+
+            campaigns_ready = await self._wait_for_visible_text(
+                page, "Campaigns", timeout_ms=15000
+            )
+            if not campaigns_ready:
+                raise TimeoutError(
+                    f"Ads Manager Campaigns tab did not become visible for act_{numeric_act_id} (url={page.url})."
+                )
+
+            await self.dismiss_create_view(session_id)
+            yield session_id, page
+        finally:
+            try:
+                await self._mgr._async_close_session(session_id)
+            except (RuntimeError, OSError, PlaywrightError) as close_exc:
+                logger.warning(
+                    "Session cleanup encountered non-fatal error for %s: %s",
+                    session_id,
+                    close_exc,
+                )
+
+    async def dismiss_popover(
+        self,
+        session_id: str,
+        *,
+        popover_selector: str = '[role="menu"], [role="listbox"], [role="dialog"]',
+        prefer_neutral_click: bool = False,
+        timeout_ms: int = 2500,
+    ) -> dict[str, Any]:
+        """Dwell naturally to read an open popover, then dismiss via neutral click or human-delayed Escape."""
+        page = self._page(session_id)
+        rng = self._rng_instance()
+
+        dwell_s = round(rng.uniform(0.35, 0.75), 3)
+        await asyncio.sleep(dwell_s)
+
+        method = "escape_key"
+        if prefer_neutral_click:
+            vp_w, _ = await self._mgr._get_viewport_size(page)
+            neutral_x = round(vp_w * rng.uniform(0.46, 0.56), 1)
+            neutral_y = round(rng.uniform(18.0, 34.0), 1)
+            await self._mgr._async_click(
+                session_id,
+                x=neutral_x,
+                y=neutral_y,
+                label="DISMISS: Neutral header click",
+                timeout_ms=4000,
+            )
+            method = f"neutral_click:({neutral_x},{neutral_y})"
+        else:
+            await page.keyboard.down("Escape")
+            await asyncio.sleep(rng.uniform(0.045, 0.115))
+            await page.keyboard.up("Escape")
+
+        deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0)
+        unmounted = False
+        while asyncio.get_running_loop().time() < deadline:
+            if not await self._has_visible(page, popover_selector):
+                unmounted = True
+                break
+            await asyncio.sleep(0.15)
+
+        await asyncio.sleep(rng.uniform(0.12, 0.24))
+        return {
+            "ok": True,
+            "method": method,
+            "dwell_s": dwell_s,
+            "popover_unmounted": unmounted,
+        }
+
+    async def audit_drawer_cards(
+        self,
+        session_id: str,
+        *,
+        campaign_name: str | None = None,
+        adset_name: str | None = None,
+        ad_name: str | None = None,
+        campaign_cards: Sequence[str] = (),
+        adset_cards: Sequence[str] = (),
+        ad_cards: Sequence[str] = (),
+        max_scrolls_per_card: int = 10,
+        snippet_max_chars: int = 320,
+    ) -> dict[str, Any]:
+        """Open Campaign Edit drawer, inspect Campaign/Ad Set/Ad cards with organic scrolling, and close cleanly."""
+        page = self._page(session_id)
+        report: dict[str, Any] = {
+            "ok": True,
+            "campaign_cards": {},
+            "adset_cards": {},
+            "ad_cards": {},
+            "drawer_closed": False,
+        }
+
+        async def _capture_cards(labels: Sequence[str]) -> dict[str, dict[str, Any]]:
+            captured: dict[str, dict[str, Any]] = {}
+            for label in labels:
+                scroll_res = await self.scroll_drawer_to_text(
+                    session_id, label, max_scrolls=max_scrolls_per_card
+                )
+                snippet = (
+                    await self._extract_card_snippet(page, label, max_chars=snippet_max_chars)
+                    if scroll_res["found"]
+                    else ""
+                )
+                captured[label] = {
+                    "found": scroll_res["found"],
+                    "scrolls_used": scroll_res["scrolls_used"],
+                    "box": scroll_res["box"],
+                    "snippet": snippet,
+                }
+            return captured
+
+        if campaign_name and "/manage/campaigns" not in (page.url or "").lower():
+            await self.switch_table_tab(session_id, "Campaigns")
+
+        await self.open_campaign_edit_drawer(session_id, campaign_name=campaign_name)
+        try:
+            if campaign_cards:
+                report["campaign_cards"] = await _capture_cards(campaign_cards)
+
+            if adset_cards or ad_cards:
+                await self.switch_to_adset_panel(session_id, adset_name=adset_name)
+                if adset_cards:
+                    report["adset_cards"] = await _capture_cards(adset_cards)
+
+            if ad_cards:
+                await self.switch_to_ad_panel(session_id, ad_name=ad_name)
+                report["ad_cards"] = await _capture_cards(ad_cards)
+        finally:
+            try:
+                close_res = await self.close_edit_drawer_cleanly(session_id)
+                report["drawer_closed"] = bool(close_res.get("drawer_closed", False))
+                report["close_details"] = close_res
+            except (RuntimeError, TimeoutError, PlaywrightError) as close_exc:
+                report["ok"] = False
+                report["close_error"] = str(close_exc)
+                logger.warning("Failed to close Edit drawer cleanly: %s", close_exc)
+
+        return report
