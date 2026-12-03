@@ -93,3 +93,13 @@
 - **Mandatory Post-Task Evolution Loop**: After completing every live task/chapter problem, automatically ask & answer two questions (and upgrade the engine when concrete gaps are found):
   1. **Engine Capability Gap**: What tool/helper/mapper would have saved tokens, time, or prevented errors on this task?
   2. **Anti-Bot Footprint Gap**: Which mouse movement, scroll, viewport dwell, typing cadence, or DOM interaction could Meta's telemetry still distinguish from a real human?
+
+## Chapter 4 (Bid Strategy & Pacing Control, ৪.১–৪.৫) — PASSED (5/5 Live UI + Pure-Decimal Verified)
+- **Live Account Audited (`act_315927032853094`, Human Red Cursor, Zero Graph API Calls)**:
+  - **4.1 Highest Volume**: Confirmed CBO ON (`$1,951.60 ARS` daily, `$3,415.30` = 175% flex, `$13,661.20` = 7x weekly), `Campaign bid strategy: Highest volume`, `New Sales Ad Set` (`120254636633510387`) `Cost per result goal: None`. Caught & patched P0 `HIGHEST_VOLUME_CPA_RUNAWAY` + clamped `recommended_starting_cost_goal <= break_even_cpa` in `chapter4_bidding_pacing_auditor.py` (`6bd28e8`, `199 passed`).
+  - **4.2 Cost Per Result Goal**: Inspected live Bid Strategy dropdown + clean scoped drawer close (`:text-is("Close")` -> `"Publish draft items?"` modal -> `[role="dialog"] :text-is("Close")`); verified `95.00%` pass vs `30.00%` starvation trap (3 findings, clamped `30.00` goal).
+  - **4.3 Bid Cap**: Hovered `Other options >` flyout (`"Bid cap — Set the highest you want to bid in any auction."`), navigated via footer `Next`, verified triple proof (`92.00%` pass, `22.00%` `BID_CAP_CHOKING_DELIVERY`, `0.00%` `MISSING_BID_CAP_AMOUNT`).
+  - **4.4 Minimum ROAS & Value Rules**: Hovered disabled `ROAS goal` and captured live Meta Business Verification / tenure popover (`"Ad accounts owned by businesses new to Meta Products can use value optimization..."`), verified `Maximize value of conversions` greyed out, `Value rules: Enabled: No`, and quadruple auditor proof (`93.00%` pass, `7.00%` collapse, `< break-even` ROAS, `55.50` Value Rules stacked-CPA breach).
+  - **4.5 Pacing Control, Midnight Burn & ASL**: Verified `Budget scheduling: None selected`, `Breakdown > By Time`, and Billing `Payment settings` (`Daily spending limit: $300.00`, `Funds: $0.00`, `Account spending limit: None set`); verified full `run_audit()` pass (`normal_high_opportunity_flex`) vs 10-finding `midnight_spike_burnout` crisis (`P0 -> P1`).
+- **Dual Specs Committed**: `docs/ch4_api_software_product_spec.md` & `docs/ch4_meta_api_dashboard_spec.md`.
+- **Next Up**: Chapter 5 (Account Consolidation & Advantage+ Sales Campaigns).
