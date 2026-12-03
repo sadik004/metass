@@ -354,3 +354,107 @@ def test_chapter5_v27_edge_case_fixes_paused_flex_broad_and_parity() -> None:
     assert "NON_OUTCOME_SALES_OR_WRONG_ADVANTAGE_STATE" in codes
     assert "AUCTION_OVERLAP_HIGH_HEALTHY_MONITOR" in codes
     assert "TRUE_BROAD_MISSING_ADVANTAGE_AUDIENCE" in codes
+
+
+
+def test_chapter5_live_lab_edge_case_regressions() -> None:
+    """Lock all Gate 1C-5C live-lab regression fixes in Chapter5StructureAuditor."""
+    learning_adsets = tuple(
+        ConsolidationAdSetInput(
+            adset_id=f"as_learn_{i}",
+            campaign_id=f"c_{i}",
+            campaign_name=f"Camp {i}",
+            campaign_role="OTHER",
+            status="LEARNING",
+            spend_7d=Decimal("100.00"),
+            weekly_budget=Decimal("1000.00"),
+            target_cpa=Decimal("20.00"),
+        )
+        for i in range(1, 6)
+    )
+    inp = Chapter5StructureInput(
+        ad_account_id="act_ch5_regressions",
+        consolidation=ConsolidationAuditInput(
+            active_campaigns_count=5,
+            active_adsets=learning_adsets,
+            has_scale_campaign=True,
+            has_test_sandbox_campaign=True,
+            scale_spend_share_pct=Decimal("0.00"),
+            test_spend_share_pct=Decimal("20.00"),
+        ),
+        advantage_sales=AdvantageSalesAuditInput(
+            campaign_id="camp_cap_and_unknown",
+            objective="OUTCOME_SALES",
+            smart_promotion_type="GUIDED_CREATION",
+            advantage_state="ADVANTAGE_PLUS_SALES",
+            advantage_budget_state="ENABLED",
+            advantage_audience_state="ENABLED",
+            advantage_placement_state="ENABLED",
+            pixel_purchases_30d=120,
+            engaged_audience_mapped=True,
+            existing_customers_mapped=True,
+            uses_two_adset_customer_cap_split=True,
+            target_existing_cap_pct=Decimal("10.00"),
+            segment_breakdowns_7d=(
+                UserSegmentBreakdownInput(
+                    user_segment_key="unknown",
+                    spend=Decimal("600.00"),
+                    omni_purchase_value=Decimal("1800.00"),
+                ),
+                UserSegmentBreakdownInput(
+                    user_segment_key="existing",
+                    spend=Decimal("280.00"),
+                    omni_purchase_value=Decimal("1680.00"),
+                ),
+                UserSegmentBreakdownInput(
+                    user_segment_key="new",
+                    spend=Decimal("120.00"),
+                    omni_purchase_value=Decimal("360.00"),
+                ),
+            ),
+        ),
+        overlap_pairs=(
+            OverlapPairAuditInput(
+                adset_a_id="as_zero_a",
+                adset_b_id="as_zero_b",
+                auction_overlap_rate_pct=Decimal("38.00"),
+                adset_a_days_active=7,
+                adset_a_impressions=2500,
+                adset_b_days_active=7,
+                adset_b_impressions=2500,
+                weaker_adset_status="LEARNING",
+                weaker_adset_cpa=Decimal("0.00"),
+                target_cpa=Decimal("30.00"),
+                weaker_adset_budget_utilization_pct=Decimal("85.00"),
+            ),
+        ),
+        broad_targeting=(
+            BroadTargetingAuditInput(
+                adset_id="as_fin_sac",
+                special_ad_category="FINANCIAL_PRODUCTS_AND_SERVICES",
+                has_constrained_targeting=True,
+                advantage_audience=None,
+                targeting_mode="TRUE_BROAD",
+                audience_suggestion_count=4,
+                frequency_7d=Decimal("2.50"),
+            ),
+        ),
+        cleanup=SurgicalCleanupInput(
+            attribution_verified=True,
+            dynamic_utm_enabled=True,
+            campaign_names=(" BD_SALES_SCALE_2026Q4 ",),
+            ad_names=("UGC_REEL_HOOK1_v1",),
+        ),
+    )
+
+    report = Chapter5StructureAuditor().run_audit(inp)
+    codes = {f.code for f in report.findings}
+    assert "ACCOUNT_FRAGMENTATION_SEVERE" in codes
+    assert "SCALE_CAMPAIGN_SPEND_SHARE_LOW" in codes
+    assert "AUDIENCE_SEGMENT_UNKNOWN_DOMINANT" in codes
+    assert "EXISTING_CUSTOMER_SPEND_BLOAT" in codes
+    assert "AUCTION_OVERLAP_CRITICAL_MERGE" in codes
+    assert "SPECIAL_AD_CATEGORY_EXPLICIT_ADVANTAGE_AUDIENCE_REQUIRED" in codes
+    assert "OVER_CONSTRAINED_TARGETING_CPM_INFLATION" in codes
+    assert report.taxonomy_violations == ("AD:UGC_REEL_HOOK1_v1",)
+    assert report.overall_passed is False

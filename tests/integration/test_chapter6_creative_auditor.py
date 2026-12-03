@@ -281,3 +281,117 @@ def test_chapter6_edge_cases_inf_nan_zero_impressions_lpv_not_graduated() -> Non
     assert rep.performance_report.findings[0].hook_grade is None
     assert any("landing_page_views=0" in w for w in rep.warnings)
     assert any("insufficient data" in w for w in rep.warnings)
+
+
+
+def test_chapter6_live_lab_edge_case_regressions() -> None:
+    """Lock all Gate 1C-5C live-lab regression fixes in Chapter6CreativeAuditor."""
+    rep = Chapter6CreativeAuditor().run_audit(
+        Chapter6CreativeInput(
+            ad_account_id="act_ch6_regressions",
+            fatigue=FatigueAuditInput(
+                ads=[
+                    FatigueAdInput(ad_id="ad_draft", effective_status="DRAFT"),
+                    FatigueAdInput(
+                        ad_id="ad_zero_conv_7d",
+                        effective_status="ACTIVE",
+                        cpa_7d=Decimal("0.00"),
+                        cpa_30d_avg=Decimal("20.00"),
+                        frequency_7d=Decimal("2.10"),
+                    ),
+                    FatigueAdInput(
+                        ad_id="ad_ret_550",
+                        effective_status="ACTIVE",
+                        is_retargeting=True,
+                        frequency_7d=Decimal("5.50"),
+                        cpa_7d=Decimal("20.00"),
+                        cpa_30d_avg=Decimal("20.00"),
+                    ),
+                ]
+            ),
+            sandbox=SandboxAuditInput(
+                budget_type="ABO",
+                target_cpa=Decimal("25.00"),
+                concepts=[
+                    SandboxConceptInput(
+                        concept_id="c_zero_conv_loser",
+                        daily_budget=Decimal("30.00"),
+                        runtime_days=4,
+                        spend=Decimal("120.00"),
+                        conversions=0,
+                        cpa=Decimal("0.00"),
+                    )
+                ],
+            ),
+            diversity=DiversityAuditInput(
+                monthly_spend=Decimal("25000.00"),
+                ads=[],
+            ),
+            graduation=GraduationAuditInput(
+                candidates=[
+                    GraduationCandidateInput(
+                        ad_id="ad_zero_target_cpa",
+                        sandbox_days_running=4,
+                        sandbox_conversions=5,
+                        sandbox_cpa=Decimal("999.00"),
+                        target_cpa=Decimal("0.00"),
+                        graduation_method="NOT_GRADUATED",
+                        is_instagram_only_placement=True,
+                    ),
+                    GraduationCandidateInput(
+                        ad_id="ad_malformed_postid",
+                        sandbox_days_running=4,
+                        sandbox_conversions=5,
+                        sandbox_cpa=Decimal("20.00"),
+                        target_cpa=Decimal("25.00"),
+                        graduation_method="USE_EXISTING_POST",
+                        sandbox_effective_object_story_id="987654321",
+                        main_effective_object_story_id="987654321",
+                    ),
+                ]
+            ),
+            performance=PerformanceChecklistInput(
+                ads=[
+                    CreativePerformanceInput(
+                        ad_id="ad_low_vol_25imp",
+                        is_video=True,
+                        impressions=25,
+                        video_3s_plays=2,
+                    ),
+                    CreativePerformanceInput(
+                        ad_id="ad_corrupt_thruplay",
+                        is_video=True,
+                        impressions=10000,
+                        video_3s_plays=100,
+                        thruplays=150,
+                        outbound_clicks=150,
+                        landing_page_views=120,
+                        purchases=4,
+                    ),
+                ]
+            ),
+        )
+    )
+
+    assert rep.overall_passed is False
+    assert rep.fatigue_report is not None
+    assert rep.fatigue_report.active_ads_checked == 2
+    assert rep.fatigue_report.findings[0].severity == "EXCLUDED_INACTIVE"
+    assert rep.fatigue_report.findings[1].severity == "WARNING"
+    assert rep.fatigue_report.findings[2].severity == "WARNING"
+
+    assert rep.sandbox_report is not None
+    assert rep.sandbox_report.concept_findings[0].status == "FAILED_GATE"
+
+    assert rep.diversity_report is not None
+    assert rep.diversity_report.passed is False
+
+    assert rep.graduation_report is not None
+    assert rep.graduation_report.findings[0].qualified_for_graduation is False
+    assert rep.graduation_report.findings[1].post_id_preserved is False
+    assert any("Instagram-only" in w for w in rep.warnings)
+
+    assert rep.performance_report is not None
+    assert rep.performance_report.findings[0].primary_bottleneck == "NONE"
+    assert rep.performance_report.findings[1].hold_rate_pct == Decimal("100.00")
+    assert any("telemetry anomaly thruplays" in w for w in rep.warnings)

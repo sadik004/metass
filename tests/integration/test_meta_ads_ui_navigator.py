@@ -7,10 +7,12 @@ from cortexa.session.meta_ads_ui_navigator import MetaAdsUiNavigator
 
 
 class _StubLocator:
-    def __init__(self, visible: bool = True, checked: bool = False, selected: str = "true") -> None:
+    def __init__(self, visible: bool = True, checked: bool = False, selected: str = "true", bbox: dict[str, float] | None = None, text: str = "card snippet") -> None:
         self._visible = visible
         self._checked = checked
         self._selected = selected
+        self._bbox = bbox or {"x": 520.0, "y": 240.0, "width": 120.0, "height": 28.0}
+        self._text = text
 
     @property
     def first(self) -> _StubLocator:
@@ -29,11 +31,16 @@ class _StubLocator:
     async def is_visible(self) -> bool:
         return self._visible
 
-    async def evaluate(self, _js: str) -> bool:
+    async def evaluate(self, _js: str, *_args: Any) -> Any:
+        if "innerText" in _js or "querySelectorAll" in _js:
+            return self._text
         return self._checked
 
     async def bounding_box(self) -> dict[str, float]:
-        return {"x": 100.0, "y": 200.0, "width": 80.0, "height": 32.0}
+        return dict(self._bbox)
+
+    async def inner_text(self) -> str:
+        return self._text
 
     async def get_attribute(self, name: str) -> str | None:
         if name == "aria-selected":
@@ -41,9 +48,22 @@ class _StubLocator:
         return None
 
 
+class _StubKeyboard:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str]] = []
+
+    async def down(self, key: str) -> None:
+        self.events.append(("down", key))
+
+    async def up(self, key: str) -> None:
+        self.events.append(("up", key))
+
+
 class _StubPage:
     def __init__(self, visible_texts: set[str], visible_selectors: set[str]) -> None:
         self.url = "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=315927032853094"
+        self.viewport_size = {"width": 1280, "height": 800}
+        self.keyboard = _StubKeyboard()
         self._visible_texts = visible_texts
         self._visible_selectors = visible_selectors
 
@@ -51,7 +71,12 @@ class _StubPage:
         return _StubLocator(visible=any(k in selector for k in self._visible_selectors))
 
     def get_by_text(self, text: str, exact: bool = False) -> _StubLocator:
-        return _StubLocator(visible=(text in self._visible_texts))
+        return _StubLocator(visible=(text in self._visible_texts), text=f"{text} card details")
+
+    async def evaluate(self, _js: str, arg: Any = None) -> Any:
+        if arg is not None:
+            return [f"{arg} option"]
+        return []
 
 
 class _StubSession:
@@ -63,9 +88,26 @@ class _StubManager:
     def __init__(self, page: _StubPage) -> None:
         self._sess = _StubSession(page)
         self.clicks: list[dict[str, Any]] = []
+        self.typed: list[dict[str, Any]] = []
+        self.wheel_scrolls: list[dict[str, Any]] = []
+        self.closed_sessions: list[str] = []
 
     def _get_session_or_raise(self, _session_id: str) -> _StubSession:
         return self._sess
+
+    async def _get_viewport_size(self, _page: Any) -> tuple[float, float]:
+        return (1280.0, 800.0)
+
+    async def _async_open_session(self, url: str, **_kwargs: Any) -> dict[str, Any]:
+        return {"session_id": "meta_v2", "url": url}
+
+    async def _async_close_session(self, session_id: str) -> dict[str, Any]:
+        self.closed_sessions.append(session_id)
+        return {"status": "CLOSED", "session_id": session_id}
+
+    async def _async_navigate(self, _session_id: str, url: str) -> dict[str, Any]:
+        self._sess.page.url = url
+        return {"status": "NAVIGATED", "url": url}
 
     async def _async_click(self, session_id: str, selector: str | None = None, **kwargs: Any) -> dict[str, Any]:
         self.clicks.append({"session_id": session_id, "selector": selector, **kwargs})
@@ -73,6 +115,18 @@ class _StubManager:
 
     async def _async_hover(self, session_id: str, selector: str | None = None, **kwargs: Any) -> dict[str, Any]:
         return {"status": "HOVERED"}
+
+    async def _async_type_text(self, session_id: str, text: str, **kwargs: Any) -> dict[str, Any]:
+        self.typed.append({"session_id": session_id, "text": text, **kwargs})
+        return {"status": "TYPED", "chars": len(text)}
+
+    async def _async_human_wheel_scroll(self, session_id: str, delta_y: float, **kwargs: Any) -> dict[str, Any]:
+        self.wheel_scrolls.append({"session_id": session_id, "delta_y": delta_y, **kwargs})
+        return {"status": "SCROLLED", "total_delta_y": delta_y}
+
+    @staticmethod
+    async def _verify_unoccluded_target(_loc: Any, _tx: float, _ty: float, **_kwargs: Any) -> dict[str, Any]:
+        return {"ok": True, "reason": "stub_ok"}
 
 
 def test_meta_ads_ui_navigator_edit_adset_close_and_tab_switch() -> None:
@@ -98,3 +152,68 @@ def test_meta_ads_ui_navigator_edit_adset_close_and_tab_switch() -> None:
     res_tab = asyncio.run(nav.switch_table_tab("meta_ch5", "Ad sets"))
     assert res_tab["spa_no_reload"] is True
     assert res_tab["tab_name"] == "Ad sets"
+
+
+
+def test_meta_ads_ui_navigator_v2_session_ad_panel_popover_and_drawer_audit() -> None:
+    page = _StubPage(
+        visible_texts={
+            "Campaigns",
+            "Campaign bid strategy",
+            "Performance goal",
+            "Ad setup",
+            "Special Ad Categories",
+            "Dynamic creative",
+            "URL parameters",
+            "Publish draft items?",
+        },
+        visible_selectors={
+            "Create view",
+            "checkbox",
+            "Edit",
+            "Next",
+            "Close",
+            "Ad sets",
+            "Breakdown",
+            'input[placeholder="Search"]',
+            "Advertising settings",
+            "New Sales Ad",
+        },
+    )
+    mgr = _StubManager(page)
+    nav = MetaAdsUiNavigator(mgr)
+
+    async def _run() -> None:
+        async with nav.ads_manager_session("act_315927032853094") as (sid, _p):
+            brk = await nav.open_breakdown_and_search(sid, "Placement")
+            assert brk["typed_human"] is True
+            assert brk["matches"] == ["Placement option"]
+
+            # Popover selector unmounted in stub -> popover_unmounted=True
+            pop = await nav.dismiss_popover(sid, popover_selector='[role="nonexistent"]')
+            assert pop["ok"] is True
+            assert pop["popover_unmounted"] is True
+            assert ("down", "Escape") in page.keyboard.events
+
+            left = await nav.navigate_left_nav(sid, "Advertising settings")
+            assert left["expanded_via_hover"] is True
+
+            report = await nav.audit_drawer_cards(
+                sid,
+                campaign_name="New Sales Campaign",
+                adset_name="New Sales Ad Set",
+                ad_name="New Sales Ad",
+                campaign_cards=["Special Ad Categories"],
+                adset_cards=["Dynamic creative"],
+                ad_cards=["Ad setup", "URL parameters"],
+            )
+            assert report["ok"] is True
+            assert report["drawer_closed"] is True
+            assert report["campaign_cards"]["Special Ad Categories"]["found"] is True
+            assert report["adset_cards"]["Dynamic creative"]["found"] is True
+            assert report["ad_cards"]["Ad setup"]["found"] is True
+            assert report["ad_cards"]["URL parameters"]["found"] is True
+
+        assert mgr.closed_sessions == ["meta_v2"]
+
+    asyncio.run(_run())
