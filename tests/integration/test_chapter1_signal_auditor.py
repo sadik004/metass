@@ -279,3 +279,147 @@ def test_chapter1_stape_consent_boolean_guard() -> None:
         ],
     )
     assert auditor.audit_datalayer_schema(good_telemetry) == []
+
+
+def test_chapter1_user_data_sha256_and_raw_pii_leak() -> None:
+    from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor, sha256_normalized
+
+    auditor = Chapter1SignalAuditor()
+    valid_payload = {
+        "em": sha256_normalized("  Alice@Example.com "),
+        "ph": sha256_normalized("+15550109999"),
+        "ct": sha256_normalized("Dhaka"),
+        "client_user_agent": "Mozilla/5.0",
+    }
+    res_ok = auditor.audit_user_data_payload(valid_payload)
+    assert res_ok.valid is True
+    assert res_ok.checked_fields == 4
+    assert res_ok.findings == ()
+
+    leaked = {
+        "em": "alice@example.com",
+        "ph": "not_a_sha256_hex",
+    }
+    res_bad = auditor.audit_user_data_payload(leaked)
+    assert res_bad.valid is False
+    codes = {f.code for f in res_bad.findings}
+    assert "raw_pii_leak" in codes
+    assert "invalid_sha256_hex" in codes
+
+
+def test_chapter1_custom_data_content_type_and_decimal_strictness() -> None:
+    from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor
+
+    auditor = Chapter1SignalAuditor()
+    ok, parsed, errs = auditor.audit_custom_data(
+        {
+            "currency": "usd",
+            "value": Decimal("1399.90"),
+            "content_type": "product",
+            "contents": [{"id": "51923888275681", "quantity": 2, "item_price": Decimal("699.95")}],
+            "num_items": 2,
+        }
+    )
+    assert ok is True
+    assert errs == []
+    assert parsed is not None
+    assert parsed.currency == "USD"
+
+    ok_float, _, errs_float = auditor.audit_custom_data(
+        {
+            "currency": "USD",
+            "value": 99.95,
+            "content_type": "product",
+            "contents": [{"id": "sku_1", "quantity": 1}],
+        }
+    )
+    assert ok_float is False
+    assert any("float" in e for e in errs_float)
+
+
+def test_chapter1_gtm_api_v2_client_and_live_signal_probe() -> None:
+    import httpx
+    from cortexa.session.chapter1_live_clients import GtmApiV2Client, LiveSignalProbe
+
+    def gtm_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/tags"):
+            return httpx.Response(
+                200,
+                json={"tag": [{"tagId": "1", "name": "FB CAPI", "blockingTriggerId": ["99"]}]},
+            )
+        if request.url.path.endswith("/triggers"):
+            return httpx.Response(
+                200,
+                json={"trigger": [{"triggerId": "99", "name": "Consent Denied", "type": "customEvent"}]},
+            )
+        return httpx.Response(404)
+
+    gtm_client = GtmApiV2Client(
+        access_token="test-token",
+        client=httpx.Client(base_url="https://tagmanager.googleapis.com/tagmanager/v2", transport=httpx.MockTransport(gtm_handler)),
+    )
+    snap = gtm_client.audit_container_workspace("acc1", "cont1", "ws1")
+    assert "99" in snap.blocking_trigger_ids
+    assert len(snap.tags) == 1
+
+    def probe_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, text="<script>gtag('consent','default',{'ad_storage':'denied'});</script>")
+        if "facebook.net" in str(request.url):
+            return httpx.Response(403)
+        return httpx.Response(200)
+
+    probe = LiveSignalProbe(
+        tracker_urls=[
+            "https://connect.facebook.net/en_US/fbevents.js",
+            "https://ijzjdzko.usw.stape.io/data",
+        ],
+        client=httpx.Client(transport=httpx.MockTransport(probe_handler)),
+    )
+    probe_res = probe.probe("https://shop.example.com/?fbclid=IwAR2Test123")
+    assert probe_res.fbclid_present is True
+    assert probe_res.fbclid_value == "IwAR2Test123"
+    assert probe_res.consent_signals["ad_storage"] == "denied"
+    assert probe_res.block_ratio == Decimal("0.5")
+
+
+def test_chapter1_live_v27_capi_verifier_retries_and_dedup() -> None:
+    import httpx
+    from cortexa.session.chapter1_live_clients import CapiEventPayload, LiveV27CapiVerifier
+    from cortexa.session.chapter1_signal_auditor import sha256_normalized
+
+    attempts = {"count": 0}
+
+    def capi_handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, text="rate limited")
+        return httpx.Response(200, json={"events_received": 1, "fbtrace_id": "TRACE_OK"})
+
+    verifier = LiveV27CapiVerifier(
+        pixel_id="1174315501626270",
+        access_token="EAATest",
+        max_retries=3,
+        client=httpx.Client(base_url="https://graph.facebook.com/v27.0", transport=httpx.MockTransport(capi_handler)),
+        sleep_fn=lambda _: None,
+    )
+    payload = CapiEventPayload(
+        event_name="Purchase",
+        event_time=1700000000,
+        event_id="sh_purchase_999",
+        action_source="website",
+        user_data={"em": sha256_normalized("buyer@example.com")},
+        custom_data={
+            "currency": "USD",
+            "value": Decimal("49.99"),
+            "content_type": "product",
+            "contents": [{"id": "sku_1", "quantity": 1, "item_price": Decimal("49.99")}],
+        },
+    )
+    first = verifier.send_and_verify(payload, browser_event_ids=["sh_purchase_999"], test_event_code="TEST62789")
+    assert first.attempts_used == 2
+    assert first.accepted_count == 1
+    assert first.deduplicated_ok is True
+
+    second = verifier.send_and_verify(payload, browser_event_ids=["sh_purchase_999"], test_event_code="TEST62789")
+    assert second.deduplicated_ok is False

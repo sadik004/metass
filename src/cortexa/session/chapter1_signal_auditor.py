@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 CapiStackType = Literal[
@@ -137,6 +138,198 @@ class Chapter1SignalAuditReport(BaseModel):
     test_events_verification: TestEventsVerificationResult
     overall_passed: bool
     priority_fix_plan: list[str] = Field(default_factory=list)
+
+
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+RAW_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+RAW_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
+RAW_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+HASHED_USER_DATA_FIELDS: frozenset[str] = frozenset(
+    {"em", "ph", "fn", "ln", "ge", "db", "ct", "st", "zp", "country", "external_id"}
+)
+
+
+class UserDataFinding(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    field: str
+    severity: Literal["error", "warning"]
+    code: str
+    message: str
+
+
+class UserDataAuditResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    valid: bool
+    checked_fields: int
+    findings: tuple[UserDataFinding, ...]
+
+
+def _contains_raw_pii(value: str) -> list[str]:
+    reasons: list[str] = []
+    if RAW_EMAIL_RE.search(value):
+        reasons.append("raw_email_detected")
+    if RAW_PHONE_RE.search(value):
+        reasons.append("raw_phone_detected")
+    if RAW_IPV4_RE.search(value):
+        reasons.append("raw_ipv4_detected")
+    return reasons
+
+
+def sha256_normalized(raw_value: str) -> str:
+    """Normalize (trim + lowercase) and return 64-char lowercase SHA-256 hex."""
+    normalized = raw_value.strip().lower()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult:
+    """Audit Meta CAPI user_data for valid SHA-256 hex strings and raw PII leaks."""
+    findings: list[UserDataFinding] = []
+    checked = 0
+
+    for key, raw_val in user_data.items():
+        if raw_val is None:
+            continue
+
+        values: list[Any] = list(raw_val) if isinstance(raw_val, (list, tuple)) else [raw_val]
+
+        for item in values:
+            checked += 1
+            if not isinstance(item, str):
+                findings.append(
+                    UserDataFinding(
+                        field=key,
+                        severity="error",
+                        code="non_string_value",
+                        message=f"Field '{key}' contains non-string value of type {type(item).__name__}.",
+                    )
+                )
+                continue
+
+            pii_reasons = _contains_raw_pii(item)
+            if pii_reasons:
+                findings.append(
+                    UserDataFinding(
+                        field=key,
+                        severity="error",
+                        code="raw_pii_leak",
+                        message=f"Field '{key}' leaked unhashed data ({', '.join(pii_reasons)}).",
+                    )
+                )
+                continue
+
+            if key in HASHED_USER_DATA_FIELDS:
+                if item != item.strip().lower():
+                    findings.append(
+                        UserDataFinding(
+                            field=key,
+                            severity="warning",
+                            code="unnormalized_hash_casing",
+                            message=f"Field '{key}' is not trimmed lowercase; hash must derive from strip().lower().",
+                        )
+                    )
+                if not SHA256_HEX_RE.match(item.strip().lower()):
+                    findings.append(
+                        UserDataFinding(
+                            field=key,
+                            severity="error",
+                            code="invalid_sha256_hex",
+                            message=f"Field '{key}' must be a 64-character lowercase SHA-256 hex digest.",
+                        )
+                    )
+
+    has_errors = any(f.severity == "error" for f in findings)
+    return UserDataAuditResult(
+        valid=not has_errors,
+        checked_fields=checked,
+        findings=tuple(findings),
+    )
+
+
+def _parse_strict_decimal(val: Any, field_name: str) -> Decimal:
+    if isinstance(val, float):
+        raise ValueError(f"{field_name} must not be a float; pass Decimal, int, or numeric str.")
+    if isinstance(val, Decimal):
+        dec = val
+    elif isinstance(val, (int, str)):
+        try:
+            dec = Decimal(str(val).strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"{field_name} is not a valid Decimal: {val!r}") from exc
+    else:
+        raise ValueError(f"{field_name} has unsupported type {type(val).__name__}.")
+
+    if not dec.is_finite() or dec < Decimal("0"):
+        raise ValueError(f"{field_name} must be finite and non-negative, got {dec}.")
+    return dec
+
+
+class ContentItem(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    quantity: int = Field(ge=1)
+    item_price: Decimal | None = Field(default=None)
+
+    @field_validator("item_price", mode="before")
+    @classmethod
+    def validate_item_price(cls, v: Any) -> Decimal | None:
+        if v is None:
+            return None
+        return _parse_strict_decimal(v, "item_price")
+
+
+class CustomDataPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    currency: str = Field(min_length=3, max_length=3)
+    value: Decimal
+    content_type: Literal["product", "product_group"]
+    contents: list[ContentItem] = Field(min_length=1)
+    num_items: int | None = Field(default=None, ge=1)
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def validate_currency(cls, v: Any) -> str:
+        if not isinstance(v, str) or not re.fullmatch(r"[A-Z]{3}", v.strip().upper()):
+            raise ValueError("currency must be a 3-letter ISO-4217 code.")
+        return v.strip().upper()
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def validate_value(cls, v: Any) -> Decimal:
+        return _parse_strict_decimal(v, "value")
+
+    @model_validator(mode="after")
+    def validate_contents_consistency(self) -> CustomDataPayload:
+        computed_items = sum(item.quantity for item in self.contents)
+        if self.num_items is not None and self.num_items != computed_items:
+            raise ValueError(
+                f"num_items ({self.num_items}) does not match sum of contents quantities ({computed_items})."
+            )
+
+        priced_items = [item for item in self.contents if item.item_price is not None]
+        if priced_items:
+            computed_subtotal = sum(
+                (item.item_price * Decimal(item.quantity) for item in priced_items),
+                start=Decimal("0"),
+            )
+            if computed_subtotal > self.value:
+                raise ValueError(
+                    f"Sum of item_price * quantity ({computed_subtotal}) exceeds total value ({self.value})."
+                )
+        return self
+
+
+def audit_custom_data(custom_data: Mapping[str, Any]) -> tuple[bool, CustomDataPayload | None, list[str]]:
+    """Validate custom_data content_type, contents, and Decimal monetary fields."""
+    try:
+        parsed = CustomDataPayload.model_validate(dict(custom_data))
+        return True, parsed, []
+    except (ValidationError, ValueError) as exc:
+        return False, None, [str(exc)]
 
 
 class Chapter1SignalAuditor:
@@ -631,3 +824,13 @@ class Chapter1SignalAuditor:
             overall_passed=overall_passed,
             priority_fix_plan=plan,
         )
+
+    @staticmethod
+    def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult:
+        """Audit Meta CAPI user_data for SHA-256 hex format and raw PII leaks."""
+        return audit_user_data_payload(user_data)
+
+    @staticmethod
+    def audit_custom_data(custom_data: Mapping[str, Any]) -> tuple[bool, CustomDataPayload | None, list[str]]:
+        """Validate custom_data content_type, contents, and Decimal monetary fields."""
+        return audit_custom_data(custom_data)
