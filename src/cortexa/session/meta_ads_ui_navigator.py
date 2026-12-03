@@ -183,25 +183,36 @@ class MetaAdsUiNavigator:
             checkbox_sel = "input[type='checkbox']:not([aria-label*='all'])"
 
         cb_loc = await self._first_visible(page, checkbox_sel)
-        if cb_loc is None:
-            raise RuntimeError(f"Visible campaign checkbox not found for selector: {checkbox_sel}")
-        already_checked = await cb_loc.evaluate(
-            """(el) => Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'"""
-        )
-        if not already_checked:
-            await self._mgr._async_click(
-                session_id,
-                selector=checkbox_sel,
-                label=f"CHECK: {campaign_name or 'Campaign row'}",
-                timeout_ms=8000,
+        if cb_loc is not None:
+            already_checked = await cb_loc.evaluate(
+                """(el) => Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'"""
             )
+            if not already_checked:
+                await self._mgr._async_click(
+                    session_id,
+                    selector=checkbox_sel,
+                    label=f"CHECK: {campaign_name or 'Campaign row'}",
+                    timeout_ms=8000,
+                )
+                await asyncio.sleep(0.35)
+            edit_selectors = (
+                '[role="button"]:has-text("Edit")',
+                'button:has-text("Edit")',
+                ':text-is("Edit")',
+            )
+        elif campaign_name:
+            # Virtualized Meta table fallback: hover entity name to reveal inline Edit link/button.
+            await self._mgr._async_hover(session_id, f':text-is("{campaign_name}")')
             await asyncio.sleep(0.35)
+            edit_selectors = (
+                'a:has-text("Edit")',
+                '[role="link"]:has-text("Edit")',
+                '[role="button"]:has-text("Edit"):not([aria-disabled="true"])',
+                'button:has-text("Edit"):not([disabled])',
+            )
+        else:
+            raise RuntimeError(f"Visible campaign checkbox not found for selector: {checkbox_sel}")
 
-        edit_selectors = (
-            '[role="button"]:has-text("Edit")',
-            'button:has-text("Edit")',
-            ':text-is("Edit")',
-        )
         clicked_edit = False
         for sel in edit_selectors:
             if await self._has_visible(page, sel):
@@ -429,4 +440,224 @@ class MetaAdsUiNavigator:
             "url": page.url,
             "spa_no_reload": True,
             "selected_confirmed": selected_confirmed,
+        }
+
+    async def navigate_left_nav(
+        self,
+        session_id: str,
+        item_text: str,
+        *,
+        rail_x: float = 24.0,
+        rail_y: float = 300.0,
+        min_width: float = 40.0,
+        timeout_ms: int = 10000,
+    ) -> dict[str, Any]:
+        """Hover-expand Meta's collapsed left sidebar rail via Bezier, verify unoccluded, then click."""
+        page = self._page(session_id)
+
+        await self._mgr._async_hover(
+            session_id,
+            x=rail_x,
+            y=rail_y,
+            dwell_range_s=(0.45, 0.85),
+            label=f"HOVER: Left rail -> {item_text}",
+            timeout_ms=timeout_ms,
+        )
+
+        candidates = (
+            f'a:has-text("{item_text}")',
+            f'[role="link"]:has-text("{item_text}")',
+            f'[role="button"]:has-text("{item_text}")',
+            f':text-is("{item_text}")',
+        )
+        deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0)
+        ready_selector: str | None = None
+
+        while asyncio.get_running_loop().time() < deadline:
+            for sel in candidates:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(min(count, 8)):
+                    cand = loc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    box = await cand.bounding_box()
+                    if not box or box["width"] <= min_width or box["height"] < 14.0:
+                        continue
+                    cx = box["x"] + box["width"] * 0.5
+                    cy = box["y"] + box["height"] * 0.5
+                    check = await self._mgr._verify_unoccluded_target(
+                        cand, cx, cy, min_width=min_width, min_height=14.0
+                    )
+                    if check.get("ok"):
+                        ready_selector = sel
+                        break
+                if ready_selector is not None:
+                    break
+            if ready_selector is not None:
+                break
+            await asyncio.sleep(0.18)
+
+        if ready_selector is None:
+            raise TimeoutError(
+                f"Left-nav item '{item_text}' did not expand unoccluded (width > {min_width}px) within {timeout_ms}ms."
+            )
+
+        await self._mgr._async_click(
+            session_id,
+            selector=ready_selector,
+            label=f"NAV: {item_text}",
+            timeout_ms=timeout_ms,
+        )
+        await asyncio.sleep(0.60)
+        return {
+            "ok": True,
+            "item_text": item_text,
+            "selector": ready_selector,
+            "url": page.url,
+            "expanded_via_hover": True,
+        }
+
+    async def open_breakdown_and_search(
+        self,
+        session_id: str,
+        query: str,
+        *,
+        timeout_ms: int = 12000,
+    ) -> dict[str, Any]:
+        """Dismiss Create view, open toolbar Breakdown, wait for Search input, and human-type query."""
+        page = self._page(session_id)
+        dismiss_res = await self.dismiss_create_view(session_id)
+        if dismiss_res.get("dismissed"):
+            await asyncio.sleep(0.45)
+
+        breakdown_selectors = (
+            '[role="button"][aria-haspopup="menu"]:has-text("Breakdown")',
+            '[role="button"]:has-text("Breakdown")',
+            'button:has-text("Breakdown")',
+            ':text-is("Breakdown")',
+        )
+        clicked = False
+        for sel in breakdown_selectors:
+            loc = await self._first_visible(page, sel)
+            if loc is not None:
+                box = await loc.bounding_box()
+                if box and box["width"] >= 20.0 and box["height"] >= 20.0:
+                    await self._mgr._async_click(
+                        session_id,
+                        selector=sel,
+                        label="CLICK: Toolbar Breakdown",
+                        timeout_ms=min(timeout_ms, 8000),
+                    )
+                    clicked = True
+                    break
+
+        if not clicked:
+            raise RuntimeError("Could not find visible toolbar 'Breakdown' button.")
+
+        search_sel = 'input[placeholder="Search"]'
+        deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0)
+        search_ready = False
+        while asyncio.get_running_loop().time() < deadline:
+            if await self._has_visible(page, search_sel):
+                loading_vis = await self._has_visible(page, ':text-is("Loading...")')
+                if not loading_vis:
+                    search_ready = True
+                    break
+            await asyncio.sleep(0.20)
+
+        if not search_ready:
+            raise TimeoutError(
+                f"Breakdown search input '{search_sel}' did not finish loading within {timeout_ms}ms."
+            )
+
+        await self._mgr._async_type_text(
+            session_id,
+            query,
+            selector=search_sel,
+            clear_first=True,
+        )
+        await asyncio.sleep(0.45)
+
+        matches: list[str] = await page.evaluate(
+            """(q) => {
+                const needle = q.toLowerCase();
+                const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="button"], li'));
+                const seen = new Set();
+                const out = [];
+                for (const el of items) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 10 || r.height < 10) continue;
+                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (txt && txt.toLowerCase().includes(needle) && !seen.has(txt)) {
+                        seen.add(txt);
+                        out.push(txt.slice(0, 80));
+                    }
+                }
+                return out.slice(0, 20);
+            }""",
+            query,
+        )
+
+        return {
+            "ok": True,
+            "query": query,
+            "matches": matches,
+            "typed_human": True,
+        }
+
+    async def scroll_drawer_to_text(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        max_scrolls: int = 14,
+        step_delta_y: float = 360.0,
+        drawer_x_ratio: float = 0.62,
+        drawer_y_ratio: float = 0.50,
+    ) -> dict[str, Any]:
+        """Organically WheelEvent-scroll Meta's right-hand Edit drawer until target text is in view."""
+        page = self._page(session_id)
+        vp_w, vp_h = await self._mgr._get_viewport_size(page)
+        pane_x = vp_w * drawer_x_ratio
+        pane_y = vp_h * drawer_y_ratio
+        margin_y = 32.0
+
+        locator = page.get_by_text(text, exact=False)
+
+        for step in range(max_scrolls + 1):
+            count = await locator.count()
+            for idx in range(min(count, 10)):
+                cand = locator.nth(idx)
+                if not await cand.is_visible():
+                    continue
+                box = await cand.bounding_box()
+                if box and box["y"] >= margin_y and (box["y"] + box["height"]) <= (vp_h - margin_y):
+                    return {
+                        "ok": True,
+                        "found": True,
+                        "text": text,
+                        "scrolls_used": step,
+                        "bbox": {
+                            "x": round(box["x"], 1),
+                            "y": round(box["y"], 1),
+                            "width": round(box["width"], 1),
+                            "height": round(box["height"], 1),
+                        },
+                    }
+
+            if step < max_scrolls:
+                await self._mgr._async_human_wheel_scroll(
+                    session_id,
+                    delta_y=step_delta_y,
+                    x=pane_x if step == 0 else None,
+                    y=pane_y if step == 0 else None,
+                )
+
+        return {
+            "ok": False,
+            "found": False,
+            "text": text,
+            "scrolls_used": max_scrolls,
+            "bbox": None,
         }

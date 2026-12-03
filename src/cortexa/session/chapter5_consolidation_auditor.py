@@ -244,6 +244,7 @@ class AdvantageSalesResult(BaseModel):
     existing_customer_spend_pct: Decimal
     engaged_customer_spend_pct: Decimal
     new_customer_spend_pct: Decimal
+    unknown_customer_spend_pct: Decimal = Decimal("0.00")
     existing_customer_roas: Decimal
     new_customer_roas: Decimal
 
@@ -375,15 +376,20 @@ class Chapter5StructureAuditor:
                 )
             )
 
-        if total_spend > _ZERO and hhi < _MIN_HHI and len(learning_limited) > 0:
+        if total_spend > _ZERO and hhi < _MIN_HHI and any(
+            a.status in ("LEARNING", "LEARNING_LIMITED") for a in adsets
+        ):
+            frag_sev: Severity = "critical" if learning_limited else "high"
+            learning_count = sum(1 for a in adsets if a.status == "LEARNING")
             findings.append(
                 Chapter5Finding(
                     section="5.1",
                     code="ACCOUNT_FRAGMENTATION_SEVERE",
-                    severity="critical",
+                    severity=frag_sev,
                     message=(
                         f"Account HHI is {hhi} (< {_MIN_HHI}) with "
-                        f"{len(learning_limited)} LEARNING_LIMITED ad set(s)."
+                        f"{len(learning_limited)} LEARNING_LIMITED and "
+                        f"{learning_count} LEARNING ad set(s)."
                     ),
                     fix_action=(
                         "Consolidate fragmented budgets immediately so each ad set reaches "
@@ -493,14 +499,21 @@ class Chapter5StructureAuditor:
                 )
             )
         else:
-            if data.scale_spend_share_pct > _ZERO and data.scale_spend_share_pct < _MIN_SCALE_SPEND_PCT:
+            effective_scale_pct = data.scale_spend_share_pct
+            if effective_scale_pct == _ZERO and total_spend > _ZERO:
+                scale_role_spend = sum(
+                    (a.spend_7d for a in adsets if a.campaign_role == "SCALE"), _ZERO
+                )
+                effective_scale_pct = _pct(scale_role_spend, total_spend)
+
+            if (total_spend > _ZERO or data.test_spend_share_pct > _ZERO) and effective_scale_pct < _MIN_SCALE_SPEND_PCT:
                 findings.append(
                     Chapter5Finding(
                         section="5.1",
                         code="SCALE_CAMPAIGN_SPEND_SHARE_LOW",
                         severity="medium",
                         message=(
-                            f"[SCALE] campaign spend share is {data.scale_spend_share_pct}% "
+                            f"[SCALE] campaign spend share is {effective_scale_pct}% "
                             f"(< {_MIN_SCALE_SPEND_PCT}% recommended)."
                         ),
                         fix_action="Allocate 70-80% of budget to [SCALE] ASC/CBO and 15-25% to [TEST] Sandbox.",
@@ -681,6 +694,7 @@ class Chapter5StructureAuditor:
         existing_pct = _pct(seg_spend["existing"], total_seg_spend)
         engaged_pct = _pct(seg_spend["engaged"], total_seg_spend)
         new_pct = _pct(seg_spend["new"], total_seg_spend)
+        unknown_pct = _pct(seg_spend["unknown"], total_seg_spend)
         existing_roas = (
             _q2(seg_rev["existing"] / seg_spend["existing"])
             if seg_spend["existing"] > _ZERO
@@ -692,11 +706,33 @@ class Chapter5StructureAuditor:
             else Decimal("0.00")
         )
 
+        if total_seg_spend > _ZERO and unknown_pct > Decimal("50.00"):
+            findings.append(
+                Chapter5Finding(
+                    section="5.2",
+                    code="AUDIENCE_SEGMENT_UNKNOWN_DOMINANT",
+                    severity="high",
+                    message=(
+                        f"{unknown_pct}% of 7d segment spend is classified as 'unknown' (> 50.00%). "
+                        "Broken or stale Audience Segments mapping is diluting New vs Existing ROAS."
+                    ),
+                    fix_action=(
+                        "Verify Advertising Settings -> Audience Segments custom audience mapping "
+                        "so spend is attributed to New, Engaged, and Existing segments."
+                    ),
+                )
+            )
+
         if total_seg_spend > _ZERO and data.prospecting_focused:
-            if existing_pct > _EXISTING_BLOAT_PCT or (
-                existing_pct > data.target_existing_cap_pct
-                and not data.uses_two_adset_customer_cap_split
-            ):
+            if existing_pct > _EXISTING_BLOAT_PCT or existing_pct > data.target_existing_cap_pct:
+                bloat_fix = (
+                    f"Lower Existing Customer ad set spend cap so existing spend stays <= {data.target_existing_cap_pct}%."
+                    if data.uses_two_adset_customer_cap_split
+                    else (
+                        "Implement v27.0 two-ad-set split (Prospecting + Existing Customer cap ad set) "
+                        "and verify New vs Existing ROAS via breakdowns=['user_segment_key']."
+                    )
+                )
                 findings.append(
                     Chapter5Finding(
                         section="5.2",
@@ -707,10 +743,7 @@ class Chapter5StructureAuditor:
                             f"(target cap <= {data.target_existing_cap_pct}%, bloat > {_EXISTING_BLOAT_PCT}%). "
                             "High blended ROAS may be masking repeat-buyer cannibalization."
                         ),
-                        fix_action=(
-                            "Implement v27.0 two-ad-set split (Prospecting + Existing Customer cap ad set) "
-                            "and verify New vs Existing ROAS via breakdowns=['user_segment_key']."
-                        ),
+                        fix_action=bloat_fix,
                     )
                 )
 
@@ -719,6 +752,7 @@ class Chapter5StructureAuditor:
             existing_customer_spend_pct=existing_pct,
             engaged_customer_spend_pct=engaged_pct,
             new_customer_spend_pct=new_pct,
+            unknown_customer_spend_pct=unknown_pct,
             existing_customer_roas=existing_roas,
             new_customer_roas=new_roas,
         )
