@@ -67,3 +67,12 @@
 2. **Always use `gemini_cdp.py send --file`:** Never write throwaway `submit_*.py` scripts; send multi-KB prompts/diffs directly over WebSocket CDP (`port 9224`).
 3. **Mandatory Chapter-Completion Dual-Spec Gate:** At the end of every chapter (`3..25`), automatically generate & commit both `Cortexa + MCP` and `Standalone Meta API Dashboard` specs via Web Gemini before starting the next chapter.
 4. **Next Up:** Mint System User Token (`ads_read`, `ads_management`, `business_management`) -> Start **Chapter 3 (Auction Mechanics, Total Value, eCPM & Learning Phase)** 1-by-1.
+
+- **Chapter 3 (5/5 Problems Cleared + 4 Engine Upgrades Committed `75db32e`):**
+  - `3.1`: Real-Time Auction & Competition (`In draft` UI check, `MetaMarketingApiClient` `last_14d`/`last_3d` insights, `audit_cpm_spike` normal vs `CPM_SPIKE_AUCTION_COMPETITION`).
+  - `3.2`: Total Value Formula (`Customize columns` modal + `Custom` metrics, `audit_total_value` healthy vs 4-finding negative trap, `Decimal("0.00")` floor formatting).
+  - `3.3`: eCPM & Ad Relevance Diagnostics (Ads tab `< 500` impressions state, `EcpmRankingsInput` **ROAS/CPA Profit Guard** so profitable `BELOW_AVERAGE_35` ads stay `passed=True` with `severity="low"`).
+  - `3.4`: Learning Phase 50/7d (`120254636633510387` `Advantage+` settings, `map_v27_learning_status()` mapping `SUCCESS -> ACTIVE`, `FAIL -> LEARNING_LIMITED`, `LEARNING -> LEARNING`, `Decimal("0.00")` shortfall floor).
+  - `3.5`: 5-Step CPM Spike Audit (`Breakdown -> Delivery`, `auction_overlap_pct >= 20%` flagging `CPM_SPIKE_AUCTION_OVERLAP`, `run_audit` `mixed_pressure` 15-finding P0->P1->P2 plan) + **196 passed in 6.01s (0 warnings)**.
+  - **Dual Ch3 Specs Committed:** `docs/ch3_api_software_product_spec.md` (14,260 chars) & `docs/ch3_meta_api_dashboard_spec.md` (14,911 chars).
+  - **Next Up:** Chapter 4 (Bid Strategy & Pacing Control, `৪.১ – ৪.৫`).
