@@ -136,3 +136,21 @@
   - **6.5 4-Metric Matrix**: Raised low-volume guard to `impressions < 500`, warned and clamped `100.00%` when `thruplays > video_3s_plays` or `video_3s_plays > impressions`.
 - **Track 2 Spec Synced & Committed**: `docs/ch6_meta_api_dashboard_spec.md` (`8a17b1d`) + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
 - **Next Up**: Chapter 7.
+
+
+## Chapter 7 (Budget Scaling, Marginal Saturation & 5-Gate Danger Zone, 7.1–7.5) — PASSED (5/5, `2317b62`)
+- **Live UI + Pure-Decimal Auditor Fixes (`chapter7_budget_scaling_auditor.py`, `meta_ads_ui_navigator.py`)**:
+  - **7.1 Vertical Scaling**: Added `DRAFT`, `IN_PROCESS`, `PENDING_REVIEW`, `PREAPPROVED`, `DISAPPROVED` to `_INACTIVE_STATUSES`. Verified `Campaign budget` + `Campaign bid strategy` in live Chrome (`act_315927032853094`).
+  - **7.2 Horizontal Scaling**: Enforced strict pillar-to-flag match (`NEW_GEO -> distinct_geo`, etc.) and excluded `cannibalizing=True` campaigns from `valid_horizontal_count`.
+  - **7.3 Marginal Saturation**: Flagged `inc_spend > 0` with `inc_conv <= 0` (infinite Marginal CPA) even when `break_even_cpa=None`.
+  - **7.4 CBO vs. ABO**: Warned `temp_min_spend_pct > 25%` unconditionally in CBO; prevented false `"meets target"` claim in Breakdown Effect when no target is set or `campaign_roas == 0.00`. Verified `Budget & schedule` in live Ad Set drawer.
+  - **7.5 Pre-Scaling Danger Zone**: Hard-blocked scaling on `inventory_days_available <= 0` (total stockout) or `ready_tested_creatives_count == 0`, and triggered Midnight Pullback at `>= 48h` post-scale when `current_cpa == 0.00`.
+- **Track 2 Spec Synced**: `docs/ch7_meta_api_dashboard_spec.md` + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
+
+## Agent Execution Discipline Ruleset (Ch 8–25 Token Optimization)
+1. **2-Wave Chapter Loop**: Wave 1 (`P1–P3`), Wave 2 (`P4–P5` + all Gate C fixes + `pytest` + `git commit` + Track 2 Doc sync).
+2. **Tool-Call Budget**: Max 3 tool calls per wave; bundle Gate A+B+C in `run_chX_wave.py` with single-line compact JSON (`< 1,500 chars`).
+3. **File-Reading Budget**: Grep (`Select-String`/`rg`) first, read `<= 80` lines around target, never re-read seen lines.
+4. **Subagent Cap**: Strictly forbidden for Gate A/B/C, single-file edits, or `pytest`.
+5. **Fresh Chat Per Chapter**: Start each new Chapter in a fresh Antigravity conversation.
+- **Next Up**: Chapter 8.
