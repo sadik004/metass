@@ -8,6 +8,8 @@ import json
 import random
 from typing import Any
 
+from playwright.async_api import Error as PlaywrightError
+
 from cortexa.session.live_mcp_session import LiveMCPSessionManager
 from cortexa.session.meta_ads_ui_navigator import MetaAdsUiNavigator
 
@@ -85,7 +87,7 @@ class ChapterWaveRunner:
                     try:
                         result["gate_a"][name] = await check_fn(nav, sid, page)
                         await assert_no_meta_security_checkpoint(page)
-                    except (RuntimeError, TimeoutError, ValueError) as exc:
+                    except (RuntimeError, TimeoutError, ValueError, PlaywrightError) as exc:
                         result["gate_a"][name] = {"ok": False, "error": str(exc)}
                         if "aborting UI automation" in str(exc):
                             break

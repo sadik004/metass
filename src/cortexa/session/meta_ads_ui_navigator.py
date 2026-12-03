@@ -457,6 +457,34 @@ class MetaAdsUiNavigator:
             "selected_confirmed": selected_confirmed,
         }
 
+    async def _find_unoccluded_box(
+        self,
+        page: Page,
+        selectors: Sequence[str],
+        *,
+        min_width: float = 20.0,
+        min_height: float = 14.0,
+        max_per_selector: int = 8,
+    ) -> tuple[str, dict[str, float]] | None:
+        """Return (selector, box) for the first visible, unoccluded element matching selectors."""
+        for sel in selectors:
+            loc = page.locator(sel)
+            cnt = await loc.count()
+            for idx in range(min(cnt, max_per_selector)):
+                cand = loc.nth(idx)
+                if not await cand.is_visible():
+                    continue
+                box = await cand.bounding_box()
+                if not box or box["width"] < min_width or box["height"] < min_height:
+                    continue
+                cx, cy = self._human_box_point(box)
+                check = await self._mgr._verify_unoccluded_target(
+                    cand, cx, cy, min_width=min_width, min_height=min_height
+                )
+                if check.get("ok"):
+                    return sel, box
+        return None
+
     async def navigate_left_nav(
         self,
         session_id: str,
@@ -520,52 +548,44 @@ class MetaAdsUiNavigator:
                 '[role="button"]:has-text("All tools")',
                 'button:has-text("All tools")',
             )
-            for at_sel in all_tools_selectors:
-                at_loc = page.locator(at_sel)
-                at_cnt = await at_loc.count()
-                clicked_at = False
-                for idx in range(min(at_cnt, 6)):
-                    cand = at_loc.nth(idx)
-                    if not await cand.is_visible():
-                        continue
-                    box = await cand.bounding_box()
-                    if not box or box["width"] < 20.0 or box["height"] < 20.0:
-                        continue
-                    cx, cy = self._human_box_point(box)
-                    check = await self._mgr._verify_unoccluded_target(
-                        cand, cx, cy, min_width=20.0, min_height=20.0
-                    )
-                    if check.get("ok"):
-                        await self._mgr._async_click(
-                            session_id,
-                            x=cx,
-                            y=cy,
-                            label="CLICK: All tools menu",
-                            timeout_ms=min(timeout_ms, 6000),
-                        )
-                        used_all_tools = True
-                        clicked_at = True
-                        await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
-                        break
-                if clicked_at:
-                    break
-            if not used_all_tools:
+            at_match = await self._find_unoccluded_box(
+                page, all_tools_selectors, min_width=20.0, min_height=20.0, max_per_selector=6
+            )
+            if at_match is not None:
+                _, at_box = at_match
+                cx, cy = self._human_box_point(at_box)
+                await self._mgr._async_click(
+                    session_id,
+                    x=cx,
+                    y=cy,
+                    label="CLICK: All tools menu",
+                    timeout_ms=min(timeout_ms, 6000),
+                )
+                used_all_tools = True
+                await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
+            else:
                 txt_loc = await self._first_visible(page, ':text-is("All tools")')
                 if txt_loc is not None:
                     box = await txt_loc.bounding_box()
                     if box and box["height"] >= 10.0:
                         icon_x = 28.0 if box["x"] >= 45.0 else (box["x"] + box["width"] * 0.5)
                         icon_y = box["y"] + box["height"] * 0.5
-                        await self._mgr._async_click(
-                            session_id,
-                            x=icon_x,
-                            y=icon_y,
-                            label="CLICK: All tools rail icon",
-                            timeout_ms=min(timeout_ms, 6000),
+                        hit_ok = await page.evaluate(
+                            "(pt) => { const el = document.elementFromPoint(pt.x, pt.y); return !!el && el.getBoundingClientRect().width > 0; }",
+                            {"x": icon_x, "y": icon_y},
                         )
-                        used_all_tools = True
-                        await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
+                        if hit_ok:
+                            await self._mgr._async_click(
+                                session_id,
+                                x=icon_x,
+                                y=icon_y,
+                                label="CLICK: All tools rail icon",
+                                timeout_ms=min(timeout_ms, 6000),
+                            )
+                            used_all_tools = True
+                            await self._wait_dom_settled(page, quiet_ms=220, timeout_ms=2000)
 
+            ready_box: dict[str, float] | None = None
             if used_all_tools:
                 alias_names = [item_text]
                 if item_text.strip().lower() == "billing":
@@ -580,29 +600,11 @@ class MetaAdsUiNavigator:
                         f'[role="link"]:has-text("{name}")',
                         f':text-is("{name}")',
                     ])
-                ready_box: dict[str, float] | None = None
-                for sel in expanded_candidates:
-                    loc = page.locator(sel)
-                    cnt = await loc.count()
-                    for idx in range(min(cnt, 8)):
-                        cand = loc.nth(idx)
-                        if not await cand.is_visible():
-                            continue
-                        if hasattr(cand, "scroll_into_view_if_needed"):
-                            await cand.scroll_into_view_if_needed(timeout=2000)
-                        box = await cand.bounding_box()
-                        if not box or box["width"] <= min_width or box["height"] < 14.0:
-                            continue
-                        cx, cy = self._human_box_point(box)
-                        check = await self._mgr._verify_unoccluded_target(
-                            cand, cx, cy, min_width=min_width, min_height=14.0
-                        )
-                        if check.get("ok"):
-                            ready_selector = sel
-                            ready_box = box
-                            break
-                    if ready_selector is not None:
-                        break
+                exp_match = await self._find_unoccluded_box(
+                    page, expanded_candidates, min_width=min_width, min_height=14.0, max_per_selector=8
+                )
+                if exp_match is not None:
+                    ready_selector, ready_box = exp_match
 
         if ready_selector is None:
             raise TimeoutError(
@@ -702,25 +704,20 @@ class MetaAdsUiNavigator:
         last_err: Exception | None = None
         for attempt in range(2):
             try:
-                for sel in breakdown_selectors:
-                    loc = await self._first_visible(page, sel)
-                    if loc is not None:
-                        box = await loc.bounding_box()
-                        if box and box["width"] >= 20.0 and box["height"] >= 20.0:
-                            if hasattr(loc, "scroll_into_view_if_needed"):
-                                await loc.scroll_into_view_if_needed(timeout=3000)
-                                box = await loc.bounding_box() or box
-                            cx, cy = self._human_box_point(box)
-                            await self._mgr._async_click(
-                                session_id,
-                                x=cx,
-                                y=cy,
-                                label="CLICK: Toolbar Breakdown",
-                                timeout_ms=min(timeout_ms, 8000),
-                            )
-                            clicked = True
-                            break
-                if clicked:
+                bd_match = await self._find_unoccluded_box(
+                    page, breakdown_selectors, min_width=20.0, min_height=20.0, max_per_selector=6
+                )
+                if bd_match is not None:
+                    _, bd_box = bd_match
+                    cx, cy = self._human_box_point(bd_box)
+                    await self._mgr._async_click(
+                        session_id,
+                        x=cx,
+                        y=cy,
+                        label="CLICK: Toolbar Breakdown",
+                        timeout_ms=min(timeout_ms, 8000),
+                    )
+                    clicked = True
                     last_err = None
                     break
             except (PlaywrightError, RuntimeError) as exc:
