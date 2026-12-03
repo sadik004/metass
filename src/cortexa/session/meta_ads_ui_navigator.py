@@ -531,6 +531,13 @@ class MetaAdsUiNavigator:
         if dismiss_res.get("dismissed"):
             await asyncio.sleep(0.45)
 
+        # Wait briefly if a page/table "Loading..." spinner is still covering the toolbar
+        pre_deadline = asyncio.get_running_loop().time() + min(4.0, timeout_ms / 1000.0)
+        while asyncio.get_running_loop().time() < pre_deadline:
+            if not await self._has_visible(page, ':text-is("Loading...")'):
+                break
+            await asyncio.sleep(0.20)
+
         breakdown_selectors = (
             '[role="button"][aria-haspopup="menu"]:has-text("Breakdown")',
             '[role="button"]:has-text("Breakdown")',
