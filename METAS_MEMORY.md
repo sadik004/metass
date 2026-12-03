@@ -44,3 +44,26 @@
 - **Summary:** BUC Deadlock Escape Hatch: Split Gate 1 into two bands—block Tier 2/3 writes at BUC >= 75%, allow emergency Tier 1 PAUSE_FATIGUED_AD kill-switches up to BUC < 90% (costing 3 pts), hard-abort/queue to BaseTaskQueue only at BUC >= 90%.
 - **Account Telemetry:** MER=1.7000, Break-Even ROAS=2.4102, EMQ=5.40, Dedup=68.50%, CFS=1.85, BUC=78.50%
 
+
+---
+
+## [2026-12-03] Chapters 1 & 2 Live Lab Mastery & Speed/Token Rules
+
+### Live Lab Verified State
+- **Chapter 1 (99/100 Distinction + 5 Engine Upgrades):** `chapter1_signal_auditor.py` + `chapter1_live_clients.py` (`GtmApiV2Client`, `LiveSignalProbe`, `LiveV27CapiVerifier`). Stape sGTM boolean `consent_state` guard (`!!'denied' === true`), `TestEventObservation.__test__: ClassVar[bool] = False`.
+- **Chapter 2 (97/100 Re-Grade + 6/6 Problems Cleared 1-by-1):**
+  - `2.1`: `format_fbc()` / `format_fbp()` 13-digit ms; `UNHASHED_META_TRANSPORT_FIELDS` (`fbc`, `fbp`, `client_ip_address`, `client_user_agent`, int `lead_id`); Events Manager `1174315501626270` 9/9 Automatic Website Matching ON.
+  - `2.2`: `MetaMarketingApiClient` (`chapter2_live_clients.py`) rejects `7d_view`/`28d_view`, flags `1d_view > 35%` (`VIEW_THROUGH_INFLATION`); `META_CAPI_TOKEN` lacks `ads_read` (need System User Token with `ads_read`, `ads_management`, `business_management` before Ch 3).
+  - `2.3`: Caught & blocked rogue domain `metrics.example-store.com` (10% traffic) via `1174315501626270` Traffic Permissions Allow List (`metaslab-dev-store.myshopify.com` only); upgraded `audit_aem_domain()` (`TRAFFIC_PERMISSIONS_ALLOWLIST_MISSING`, `UNVERIFIED_FIRING_DOMAINS` = `high` -> `passed=False`).
+  - `2.4`: Pure `Decimal` internally with JSON numeric `value` (`150.0`) via `_serialize_wire_event()`, `event_source="crm"` without ecommerce `contents`, 168h cutoff enforced.
+  - `2.5`: Shopify Admin region-specific opt-out (15 US states only); LDU `["LDU"], 0, 0` on US opt-out vs `[]` on BD.
+  - `2.6`: Ad-level 6-param dynamic UTMs + `4.00x` MER reconciliation + `195 passed in 4.41s (0 warnings)` (commit `de9fcf4`).
+- **Dual Product Specs Committed:**
+  - `docs/ch2_api_software_product_spec.md` (Cortexa Metas + Antigravity MCP SaaS)
+  - `docs/meta_api_diagnostic_dashboard_spec.md` (Standalone FastAPI + Meta Graph API `v27.0` Button-Driven Diagnostic Dashboard)
+
+### Token & Time Optimization Rules (Next Chapters)
+1. **Zero UI Loops:** Never loop >2 times on React/Angular Material UIs (GTM, Ads Manager `input#js_up`, nested switches) — use `MetaMarketingApiClient` / `v27.0` API first, or JS `scrollIntoView` / screenshot / Web Gemini.
+2. **Always use `gemini_cdp.py send --file`:** Never write throwaway `submit_*.py` scripts; send multi-KB prompts/diffs directly over WebSocket CDP (`port 9224`).
+3. **Mandatory Chapter-Completion Dual-Spec Gate:** At the end of every chapter (`3..25`), automatically generate & commit both `Cortexa + MCP` and `Standalone Meta API Dashboard` specs via Web Gemini before starting the next chapter.
+4. **Next Up:** Mint System User Token (`ads_read`, `ads_management`, `business_management`) -> Start **Chapter 3 (Auction Mechanics, Total Value, eCPM & Learning Phase)** 1-by-1.
