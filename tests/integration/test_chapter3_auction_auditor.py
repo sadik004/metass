@@ -228,3 +228,76 @@ def test_bug_fixes_inf_nan_learning_active_unattributed_and_router_errors() -> N
     )
     assert leak_out["ok"] is True
     assert len(leak_out["data"]["five_gate_preview"]["failed_gates"]) >= 1
+
+
+def test_ch3_post_exam_polish_profit_guard_overlap_status_mapper_and_decimal_00() -> None:
+    import pytest
+    from cortexa.session.chapter3_auction_auditor import (
+        Chapter3AuctionAuditor,
+        map_v27_learning_status,
+    )
+
+    aud = Chapter3AuctionAuditor()
+
+    # 1. Decimal("0.00") floor formatting on implied_ecpm & daily_budget_shortfall
+    tv = aud.audit_total_value(
+        TotalValueInput(
+            adset_id="neg",
+            advertiser_bid=Decimal("10.00"),
+            estimated_action_rate=Decimal("0.01"),
+            user_value_score=Decimal("-5.00"),
+        )
+    )
+    assert str(tv.implied_ecpm) == "0.00"
+    lr = aud.audit_learning_phase(
+        LearningPhaseInput(
+            adset_id="ok",
+            learning_status="ACTIVE",
+            conversions_7d=60,
+            daily_budget=Decimal("300.00"),
+            target_cpa=Decimal("25.00"),
+        )
+    )
+    assert str(lr.daily_budget_shortfall) == "0.00"
+
+    # 2. Profit Guard: profitable BELOW_AVERAGE_35 ad stays passed=True (low severity)
+    ec = aud.audit_ecpm_rankings(
+        EcpmRankingsInput(
+            ad_id="profitable_below_35",
+            spend=Decimal("400.00"),
+            impressions=20000,
+            quality_ranking="BELOW_AVERAGE_35",
+            roas=Decimal("4.50"),
+            target_roas=Decimal("3.00"),
+            cpa=Decimal("18.00"),
+            target_cpa=Decimal("30.00"),
+        )
+    )
+    assert ec.passed is True
+    assert ec.findings[0].severity == "low"
+
+    # 3. v27.0 learning_stage_info.status mapper
+    assert map_v27_learning_status("SUCCESS") == "ACTIVE"
+    assert map_v27_learning_status("FAIL") == "LEARNING_LIMITED"
+    assert map_v27_learning_status("LEARNING") == "LEARNING"
+    with pytest.raises(ValueError):
+        map_v27_learning_status("INVALID_STATE")
+
+    # 4. Step 3 Auction Overlap >= 20% flagged on CPM spike
+    cs = aud.audit_cpm_spike(
+        CpmSpikeInput(
+            adset_id="overlap_high",
+            baseline_cpm=Decimal("18.00"),
+            current_cpm=Decimal("26.00"),
+            baseline_frequency_7d=Decimal("1.5"),
+            current_frequency_7d=Decimal("1.7"),
+            baseline_ctr_pct=Decimal("2.00"),
+            current_ctr_pct=Decimal("1.95"),
+            baseline_cvr_pct=Decimal("3.00"),
+            current_cvr_pct=Decimal("2.95"),
+            auction_competition_change_pct=Decimal("10.00"),
+            auction_overlap_pct=Decimal("28.50"),
+            first_time_impression_ratio_pct=Decimal("65.00"),
+        )
+    )
+    assert any(f.code == "CPM_SPIKE_AUCTION_OVERLAP" for f in cs.findings)

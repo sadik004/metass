@@ -53,6 +53,23 @@ def _pct_change(baseline: Decimal, current: Decimal) -> Decimal:
     return _q2(((current - baseline) / baseline) * _HUNDRED)
 
 
+_V27_LEARNING_STATUS_MAP: dict[str, LearningStatus] = {
+    "SUCCESS": "ACTIVE",
+    "ACTIVE": "ACTIVE",
+    "FAIL": "LEARNING_LIMITED",
+    "LEARNING_LIMITED": "LEARNING_LIMITED",
+    "LEARNING": "LEARNING",
+}
+
+
+def map_v27_learning_status(raw_status: str) -> LearningStatus:
+    """Map Meta Graph v27.0 learning_stage_info.status to LearningStatus."""
+    key = raw_status.strip().upper()
+    if key not in _V27_LEARNING_STATUS_MAP:
+        raise ValueError(f"Unsupported Meta v27.0 learning_stage_info status: {raw_status!r}")
+    return _V27_LEARNING_STATUS_MAP[key]
+
+
 class TotalValueInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -76,6 +93,10 @@ class EcpmRankingsInput(BaseModel):
     engagement_rate_ranking: RelevanceRank = "UNKNOWN"
     conversion_rate_ranking: RelevanceRank = "UNKNOWN"
     target_max_ecpm: Decimal | None = Field(default=None, gt=Decimal("0"), allow_inf_nan=False)
+    roas: Decimal | None = Field(default=None, ge=Decimal("0"), allow_inf_nan=False)
+    target_roas: Decimal | None = Field(default=None, gt=Decimal("0"), allow_inf_nan=False)
+    cpa: Decimal | None = Field(default=None, ge=Decimal("0"), allow_inf_nan=False)
+    target_cpa: Decimal | None = Field(default=None, gt=Decimal("0"), allow_inf_nan=False)
 
 
 class LearningPhaseInput(BaseModel):
@@ -104,6 +125,9 @@ class CpmSpikeInput(BaseModel):
     baseline_cvr_pct: Decimal = Field(ge=Decimal("0"), allow_inf_nan=False)
     current_cvr_pct: Decimal = Field(ge=Decimal("0"), allow_inf_nan=False)
     auction_competition_change_pct: Decimal = Field(default=Decimal("0.00"), allow_inf_nan=False)
+    auction_overlap_pct: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("100"), allow_inf_nan=False
+    )
     first_time_impression_ratio_pct: Decimal | None = Field(
         default=None, ge=Decimal("0"), le=Decimal("100"), allow_inf_nan=False
     )
@@ -217,7 +241,7 @@ class Chapter3AuctionAuditor:
     def audit_total_value(self, inp: TotalValueInput) -> TotalValueAuditResult:
         bid_x_ear = _q4(inp.advertiser_bid * inp.estimated_action_rate)
         total_value = _q4(bid_x_ear + inp.user_value_score)
-        implied_ecpm = max(_ZERO, _q2(total_value * _THOUSAND))
+        implied_ecpm = _q2(max(_ZERO, total_value * _THOUSAND))
         benchmark_gap = (
             _q4(total_value - inp.benchmark_total_value)
             if inp.benchmark_total_value is not None
@@ -314,32 +338,56 @@ class Chapter3AuctionAuditor:
                 )
             )
 
+        is_profitable = (
+            (inp.roas is not None and inp.target_roas is not None and inp.roas >= inp.target_roas)
+            or (inp.cpa is not None and inp.target_cpa is not None and inp.cpa <= inp.target_cpa)
+        )
+
         if inp.quality_ranking in _BELOW_AVG_RANKS:
             below_avg.append(f"quality:{inp.quality_ranking}")
+            sev_q: Severity = (
+                "low"
+                if (is_profitable and inp.quality_ranking == "BELOW_AVERAGE_35")
+                else ("critical" if inp.quality_ranking in _SEVERE_RANKS else "high")
+            )
             findings.append(
                 AuctionFinding(
                     code="LOW_QUALITY_RANKING",
-                    severity="critical" if inp.quality_ranking in _SEVERE_RANKS else "high",
+                    severity=sev_q,
                     detail=f"Ad {inp.ad_id} Quality Ranking is {inp.quality_ranking}, inflating eCPM ({ecpm}).",
-                    fix_action="Remove engagement-bait/sensational copy, replace low-res media, and check LP bounce rate.",
+                    fix_action=(
+                        "Profitable ROAS/CPA on target: do not pause solely for Below Average 35% ranking; monitor."
+                        if sev_q == "low"
+                        else "Remove engagement-bait/sensational copy, replace low-res media, and check LP bounce rate."
+                    ),
                 )
             )
         if inp.engagement_rate_ranking in _BELOW_AVG_RANKS:
             below_avg.append(f"engagement:{inp.engagement_rate_ranking}")
+            sev_e: Severity = (
+                "low"
+                if (is_profitable and inp.engagement_rate_ranking == "BELOW_AVERAGE_35")
+                else ("high" if inp.engagement_rate_ranking in _SEVERE_RANKS else "medium")
+            )
             findings.append(
                 AuctionFinding(
                     code="LOW_ENGAGEMENT_RATE_RANKING",
-                    severity="high" if inp.engagement_rate_ranking in _SEVERE_RANKS else "medium",
+                    severity=sev_e,
                     detail=f"Ad {inp.ad_id} Engagement Rate Ranking is {inp.engagement_rate_ranking}.",
                     fix_action="Test 3-5 new 3-second visual hooks and native UGC pacing to raise thumbstop rate.",
                 )
             )
         if inp.conversion_rate_ranking in _BELOW_AVG_RANKS:
             below_avg.append(f"conversion:{inp.conversion_rate_ranking}")
+            sev_c: Severity = (
+                "low"
+                if (is_profitable and inp.conversion_rate_ranking == "BELOW_AVERAGE_35")
+                else ("high" if inp.conversion_rate_ranking in _SEVERE_RANKS else "medium")
+            )
             findings.append(
                 AuctionFinding(
                     code="LOW_CONVERSION_RATE_RANKING",
-                    severity="high" if inp.conversion_rate_ranking in _SEVERE_RANKS else "medium",
+                    severity=sev_c,
                     detail=f"Ad {inp.ad_id} Conversion Rate Ranking is {inp.conversion_rate_ranking}.",
                     fix_action="Audit post-click landing page message match, offer friction, checkout speed, and CTA clarity.",
                 )
@@ -377,7 +425,7 @@ class Chapter3AuctionAuditor:
     def audit_learning_phase(self, inp: LearningPhaseInput) -> LearningPhaseAuditResult:
         conv_remaining = max(0, 50 - inp.conversions_7d)
         min_daily_budget = _q2((_FIFTY / _SEVEN) * inp.target_cpa)
-        shortfall = max(_ZERO, _q2(min_daily_budget - inp.daily_budget))
+        shortfall = _q2(max(_ZERO, min_daily_budget - inp.daily_budget))
         findings: list[AuctionFinding] = []
 
         if inp.learning_status == "LEARNING_LIMITED":
@@ -555,6 +603,18 @@ class Chapter3AuctionAuditor:
                             "auction competition (seasonal/Q4/sale pressure)."
                         ),
                         fix_action="Apply break-even Cost Cap / Min ROAS floor, expand placements, or schedule peak budget windows.",
+                    )
+                )
+            if inp.auction_overlap_pct is not None and inp.auction_overlap_pct >= Decimal("20.00"):
+                findings.append(
+                    AuctionFinding(
+                        code="CPM_SPIKE_AUCTION_OVERLAP",
+                        severity="high",
+                        detail=(
+                            f"Auction Overlap is {inp.auction_overlap_pct}% (>= 20.00% threshold), "
+                            "causing self-cannibalization and CPM inflation."
+                        ),
+                        fix_action="Merge overlapping ad sets or consolidate into Advantage+ broad targeting.",
                     )
                 )
             if not findings:
