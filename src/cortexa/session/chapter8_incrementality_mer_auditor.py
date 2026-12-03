@@ -48,7 +48,18 @@ _MIN_WORKING_CAPITAL_DAYS = 14
 _MIN_LIFT_DURATION_DAYS = 14
 
 _INACTIVE_STATUSES = frozenset(
-    {"PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "ARCHIVED", "DELETED"}
+    {
+        "PAUSED",
+        "CAMPAIGN_PAUSED",
+        "ADSET_PAUSED",
+        "ARCHIVED",
+        "DELETED",
+        "DRAFT",
+        "IN_PROCESS",
+        "PENDING_REVIEW",
+        "PREAPPROVED",
+        "DISAPPROVED",
+    }
 )
 
 
@@ -465,6 +476,22 @@ class Chapter8IncrementalityMerAuditor:
             codes: list[str] = []
             recs: list[str] = []
 
+            if obs.reported_revenue_1dv > reported_total and reported_total > _ZERO:
+                codes.append("VIEW_THROUGH_EXCEEDS_TOTAL")
+                issues.append(
+                    f"[8.1 Incrementality] Period '{obs.period_label}': 1dV revenue {obs.reported_revenue_1dv} > reported total {reported_total}."
+                )
+            elif reported_total > _ZERO and (obs.reported_revenue_7dc + obs.reported_revenue_1dv) == _ZERO:
+                warnings.append(
+                    f"[8.1 Incrementality] Period '{obs.period_label}': reported_revenue_total={reported_total} has no 7dC/1dV breakdown."
+                )
+
+            if obs.total_store_revenue > _ZERO and obs.new_customer_revenue > obs.total_store_revenue:
+                codes.append("NEW_CUSTOMER_REVENUE_EXCEEDS_STORE_REVENUE")
+                issues.append(
+                    f"[8.1 Incrementality] Period '{obs.period_label}': new_customer_revenue {obs.new_customer_revenue} > total_store_revenue {obs.total_store_revenue}."
+                )
+
             if v_share > _MAX_VIEW_THROUGH_SHARE_PCT:
                 codes.append("HIGH_VIEW_THROUGH_INFLATION")
                 msg = (
@@ -511,24 +538,27 @@ class Chapter8IncrementalityMerAuditor:
             )
 
         if len(inp.observations) >= 2:
-            first_obs = inp.observations[0]
-            last_obs = inp.observations[-1]
-            if first_obs.meta_spend > _ZERO and first_obs.total_store_revenue > _ZERO:
-                spend_delta_pct = _pct(last_obs.meta_spend - first_obs.meta_spend, first_obs.meta_spend)
-                store_delta_pct = _pct(
-                    last_obs.total_store_revenue - first_obs.total_store_revenue,
-                    first_obs.total_store_revenue,
-                )
-                if (
-                    abs(spend_delta_pct) >= _SPEND_CHANGE_THRESHOLD_PCT
-                    and abs(store_delta_pct) < _REVENUE_FLAT_THRESHOLD_PCT
-                ):
-                    issues.append(
-                        f"[8.1 Organic Baseline] Meta spend changed {spend_delta_pct}% while total store "
-                        f"revenue moved only {store_delta_pct}% — strong organic baseline masking incrementality."
+            pairs = list(zip(inp.observations[:-1], inp.observations[1:]))
+            if len(inp.observations) > 2:
+                pairs.append((inp.observations[0], inp.observations[-1]))
+            for prev_obs, curr_obs in pairs:
+                if prev_obs.meta_spend > _ZERO and prev_obs.total_store_revenue > _ZERO:
+                    spend_delta_pct = _pct(curr_obs.meta_spend - prev_obs.meta_spend, prev_obs.meta_spend)
+                    store_delta_pct = _pct(
+                        curr_obs.total_store_revenue - prev_obs.total_store_revenue,
+                        prev_obs.total_store_revenue,
                     )
-                    if last_obs.period_label not in flagged_periods:
-                        flagged_periods.append(last_obs.period_label)
+                    if (
+                        abs(spend_delta_pct) >= _SPEND_CHANGE_THRESHOLD_PCT
+                        and abs(store_delta_pct) < _REVENUE_FLAT_THRESHOLD_PCT
+                    ):
+                        issues.append(
+                            f"[8.1 Organic Baseline] Meta spend changed {spend_delta_pct}% ({prev_obs.period_label}->{curr_obs.period_label}) "
+                            f"while total store revenue moved only {store_delta_pct}% — strong organic baseline masking incrementality."
+                        )
+                        if curr_obs.period_label not in flagged_periods:
+                            flagged_periods.append(curr_obs.period_label)
+                        break
 
         avg_v_share = _q2(sum(v_shares, _ZERO) / Decimal(len(v_shares)))
         return IncrementalityAuditReport(
@@ -639,7 +669,16 @@ class Chapter8IncrementalityMerAuditor:
             _q2(total_spend / Decimal(total_new_cust)) if total_new_cust > 0 else None
         )
         if total_spend > _ZERO and total_new_cust == 0:
-            warnings.append("[8.2 MER Ledger] Total ad spend > 0 with 0 new customers; nCAC undefined.")
+            if inp.target_ncac is not None:
+                issues.append(
+                    f"[8.2 nCAC Breach] Total ad spend {total_spend} produced 0 new customers (target nCAC {inp.target_ncac})."
+                )
+            else:
+                warnings.append("[8.2 MER Ledger] Total ad spend > 0 with 0 new customers; nCAC undefined.")
+        if total_new_rev > _ZERO and total_new_cust == 0:
+            issues.append(
+                f"[8.2 MER Ledger] New customer revenue {total_new_rev} > 0 with 0 new_customers_count."
+            )
 
         if inp.target_ncac is not None and blended_ncac is not None and blended_ncac > inp.target_ncac:
             issues.append(
@@ -648,10 +687,10 @@ class Chapter8IncrementalityMerAuditor:
 
         if discrepancy_days:
             overall_verdict: MerVerdict = "AUDIT_DISCREPANCY"
-        elif blended_mer >= inp.scale_min_mer and blended_amer >= inp.scale_min_amer:
-            overall_verdict = "SCALE_ECOSYSTEM_HEALTHY"
         elif total_spend > _ZERO and blended_mer < inp.audit_max_mer:
             overall_verdict = "BELOW_ECOSYSTEM_FLOOR"
+        elif blended_mer >= inp.scale_min_mer and blended_amer >= inp.scale_min_amer and len(issues) == 0:
+            overall_verdict = "SCALE_ECOSYSTEM_HEALTHY"
         else:
             overall_verdict = "HOLD_MONITOR"
 
@@ -814,9 +853,7 @@ class Chapter8IncrementalityMerAuditor:
                 )
                 recs.append("Run Conversion Lift / Geo-Holdout for 14-28 days.")
 
-            if exp.method == "META_CONVERSION_LIFT" and (
-                exp.holdout_pct <= _ZERO or exp.holdout_pct > _MAX_HOLDOUT_PCT
-            ):
+            if exp.holdout_pct <= _ZERO or exp.holdout_pct > _MAX_HOLDOUT_PCT:
                 codes.append("INVALID_HOLDOUT_PCT")
                 issues.append(
                     f"[8.4 Holdout %] Experiment '{exp.experiment_id}' holdout {exp.holdout_pct}% "
@@ -858,7 +895,7 @@ class Chapter8IncrementalityMerAuditor:
                 multipliers.append(multiplier)
                 if multiplier < _MIN_ATTRIBUTION_MULTIPLIER:
                     codes.append("SEVERE_PLATFORM_OVERATTRIBUTION")
-                    warnings.append(
+                    issues.append(
                         f"[8.4 Attribution Multiplier] Experiment '{exp.experiment_id}' multiplier is "
                         f"{multiplier} (< 0.50); platform ROAS heavily overstates incremental lift."
                     )
@@ -939,6 +976,11 @@ class Chapter8IncrementalityMerAuditor:
                 f"> working capital ({inp.working_capital_days}d) — cash crunch risk."
             )
 
+        if inp.current_cpa is not None and inp.current_cpa == _ZERO and (inp.current_roas is None or inp.current_roas == _ZERO):
+            warnings.append(
+                "[8.5 Telemetry] Current CPA is 0.00 with missing/0.00 ROAS (0 conversions or missing telemetry)."
+            )
+
         if inp.current_cpa is not None and break_even_cpa > _ZERO and inp.current_cpa > break_even_cpa:
             issues.append(
                 f"[8.5 P&L] Current CPA {inp.current_cpa} > Break-Even CPA {break_even_cpa}."
@@ -997,9 +1039,11 @@ class Chapter8IncrementalityMerAuditor:
             priority_fix_plan.extend(rep.issues)
 
         scaling_blocked = bool(
-            (mer_rep is not None and mer_rep.overall_verdict in ("AUDIT_DISCREPANCY", "BELOW_ECOSYSTEM_FLOOR"))
+            (inc_rep is not None and not inc_rep.passed)
+            or (mer_rep is not None and (not mer_rep.passed or mer_rep.overall_verdict in ("AUDIT_DISCREPANCY", "BELOW_ECOSYSTEM_FLOOR")))
             or (pnl_rep is not None and not pnl_rep.passed)
             or (can_rep is not None and not can_rep.passed)
+            or (lift_rep is not None and not lift_rep.passed)
         )
         overall_passed = all(rep.passed for rep in sub_reports)
 

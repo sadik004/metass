@@ -433,3 +433,180 @@ def test_chapter8_edge_cases_inf_nan_empty_and_arch_gate() -> None:
         check_mock=True,
     )
     assert test_violations == [], f"arch_gate violations in chapter8 test: {test_violations}"
+
+
+def test_chapter8_live_lab_edge_case_regressions() -> None:
+    """Permanent regressions for Chapter 8 Gate C & expert edge-case probes."""
+    auditor = Chapter8IncrementalityMerAuditor()
+
+    # 1. 8.1 Mid-window spend spike (+100% spend vs +1% store rev) + missing breakdown + new_rev > store
+    inc_spike = auditor.audit_incrementality(
+        IncrementalityAuditInput(
+            observations=[
+                IncrementalityObservationInput(
+                    period_label="W1",
+                    meta_spend=Decimal("1000"),
+                    reported_revenue_7dc=Decimal("3000"),
+                    reported_revenue_1dv=Decimal("200"),
+                    total_store_revenue=Decimal("10000"),
+                ),
+                IncrementalityObservationInput(
+                    period_label="W2",
+                    meta_spend=Decimal("2000"),
+                    reported_revenue_7dc=Decimal("4000"),
+                    reported_revenue_1dv=Decimal("300"),
+                    total_store_revenue=Decimal("10100"),
+                ),
+                IncrementalityObservationInput(
+                    period_label="W3",
+                    meta_spend=Decimal("1000"),
+                    reported_revenue_7dc=Decimal("3000"),
+                    reported_revenue_1dv=Decimal("200"),
+                    total_store_revenue=Decimal("10000"),
+                ),
+            ]
+        )
+    )
+    assert inc_spike.passed is False
+    assert "W2" in inc_spike.flagged_periods
+
+    inc_bad_rev = auditor.audit_incrementality(
+        IncrementalityAuditInput(
+            observations=[
+                IncrementalityObservationInput(
+                    period_label="W1",
+                    meta_spend=Decimal("500"),
+                    reported_revenue_total=Decimal("1000"),
+                    reported_revenue_7dc=Decimal("0"),
+                    reported_revenue_1dv=Decimal("0"),
+                    total_store_revenue=Decimal("2000"),
+                    new_customer_revenue=Decimal("2500"),
+                )
+            ]
+        )
+    )
+    assert inc_bad_rev.passed is False
+    assert "NEW_CUSTOMER_REVENUE_EXCEEDS_STORE_REVENUE" in inc_bad_rev.findings[0].codes
+    assert any("no 7dC/1dV breakdown" in w for w in inc_bad_rev.warnings)
+
+    # 2. 8.2 Zero new customers with spend & nCAC breach overrides SCALE_ECOSYSTEM_HEALTHY & blocks scaling
+    mer_zero_cust = auditor.audit_mer_ledger(
+        MerAuditInput(
+            target_ncac=Decimal("50.00"),
+            days=[
+                MerLedgerDayInput(
+                    date_label="d1",
+                    total_net_revenue=Decimal("25000"),
+                    new_customer_revenue=Decimal("15000"),
+                    total_ad_spend=Decimal("5000"),
+                    new_customers_count=0,
+                    platform_reported_roas=Decimal("4.50"),
+                )
+            ],
+        )
+    )
+    assert mer_zero_cust.passed is False
+    assert mer_zero_cust.overall_verdict != "SCALE_ECOSYSTEM_HEALTHY"
+
+    unified_ncac = auditor.run_audit(
+        Chapter8IncrementalityMerInput(
+            ad_account_id="act_c82",
+            mer_ledger=MerAuditInput(
+                target_ncac=Decimal("10.00"),
+                days=[
+                    MerLedgerDayInput(
+                        date_label="d1",
+                        total_net_revenue=Decimal("25000"),
+                        new_customer_revenue=Decimal("15000"),
+                        total_ad_spend=Decimal("5000"),
+                        new_customers_count=100,
+                        platform_reported_roas=Decimal("4.50"),
+                    )
+                ],
+            ),
+        )
+    )
+    assert unified_ncac.overall_passed is False
+    assert unified_ncac.scaling_blocked is True
+    assert unified_ncac.mer_report is not None
+    assert unified_ncac.mer_report.overall_verdict != "SCALE_ECOSYSTEM_HEALTHY"
+
+    # 3. 8.3 DRAFT retargeting campaign excluded from retargeting_budget_share_pct
+    can_draft = auditor.audit_cannibalization(
+        CannibalizationAuditInput(
+            campaigns=[
+                CannibalizationCampaignInput(
+                    campaign_id="cold1",
+                    campaign_role="COLD_PROSPECTING",
+                    daily_budget=Decimal("700"),
+                    excludes_180d_purchasers=True,
+                ),
+                CannibalizationCampaignInput(
+                    campaign_id="ret_draft",
+                    campaign_role="RETARGETING",
+                    effective_status="DRAFT",
+                    daily_budget=Decimal("5000"),
+                ),
+            ]
+        )
+    )
+    assert can_draft.passed is True
+    assert can_draft.retargeting_budget_share_pct == Decimal("0.00")
+
+    # 4. 8.4 DIY_GEO_HOLDOUT holdout_pct validation + SEVERE_PLATFORM_OVERATTRIBUTION fails
+    lift_h0 = auditor.audit_lift_experiments(
+        LiftExperimentAuditInput(
+            monthly_ad_spend=Decimal("10000"),
+            experiments=[
+                LiftExperimentInput(
+                    experiment_id="h0",
+                    method="DIY_GEO_HOLDOUT",
+                    holdout_pct=Decimal("0.00"),
+                    duration_days=14,
+                ),
+                LiftExperimentInput(
+                    experiment_id="oa",
+                    method="META_CONVERSION_LIFT",
+                    holdout_pct=Decimal("10.00"),
+                    duration_days=14,
+                    statistical_confidence_pct=Decimal("90.00"),
+                    incremental_roas=Decimal("1.00"),
+                    platform_roas=Decimal("5.00"),
+                ),
+            ],
+        )
+    )
+    assert lift_h0.passed is False
+    assert "INVALID_HOLDOUT_PCT" in lift_h0.findings[0].codes
+    assert "SEVERE_PLATFORM_OVERATTRIBUTION" in lift_h0.findings[1].codes
+
+    # 5. 8.5 Zero CPA/ROAS telemetry warning + run_audit scaling_blocked propagation
+    pnl_zero = auditor.audit_pnl_cashflow(
+        PnlCashflowInput(
+            aov=Decimal("100.00"),
+            cogs_and_packaging=Decimal("30.00"),
+            shipping_and_return_loss=Decimal("10.00"),
+            current_cpa=Decimal("0.00"),
+            current_roas=Decimal("0.00"),
+        )
+    )
+    assert any("Current CPA is 0.00" in w for w in pnl_zero.warnings)
+
+    inc_blocked = auditor.run_audit(
+        Chapter8IncrementalityMerInput(
+            ad_account_id="act_c85",
+            incrementality=IncrementalityAuditInput(
+                observations=[
+                    IncrementalityObservationInput(
+                        period_label="W1",
+                        meta_spend=Decimal("1000"),
+                        reported_revenue_7dc=Decimal("1000"),
+                        reported_revenue_1dv=Decimal("1000"),
+                        total_store_revenue=Decimal("5000"),
+                    )
+                ]
+            ),
+        )
+    )
+    assert inc_blocked.overall_passed is False
+    assert inc_blocked.scaling_blocked is True
