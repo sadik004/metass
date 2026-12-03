@@ -500,3 +500,23 @@ def test_chapter1_review_edge_cases_4xx_pagination_nan_and_hex_digits() -> None:
         verifier.send_and_verify(payload)
     assert exc_info.value.status_code == 400
     assert calls["n"] == 1
+
+
+def test_chapter1_unhashed_meta_transport_fields_allowed() -> None:
+    from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor, sha256_normalized
+
+    auditor = Chapter1SignalAuditor()
+    ok_res = auditor.audit_user_data_payload(
+        {
+            "em": sha256_normalized("buyer@example.com"),
+            "fbc": "fb.1.1796264093.IwAR2ExamCh2Graph99",
+            "fbp": "fb.1.1796264093.9988776655",
+            "client_ip_address": "103.108.140.1",
+            "client_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
+        }
+    )
+    assert ok_res.valid is True
+
+    bad_res = auditor.audit_user_data_payload({"fbc": sha256_normalized("fb.1.1796264093.IwAR2")})
+    assert bad_res.valid is False
+    assert bad_res.findings[0].code == "hashed_transport_field"

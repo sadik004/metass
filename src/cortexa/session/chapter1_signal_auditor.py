@@ -148,6 +148,9 @@ RAW_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 HASHED_USER_DATA_FIELDS: frozenset[str] = frozenset(
     {"em", "ph", "fn", "ln", "ge", "db", "ct", "st", "zp", "country", "external_id"}
 )
+UNHASHED_META_TRANSPORT_FIELDS: frozenset[str] = frozenset(
+    {"fbc", "fbp", "client_ip_address", "client_user_agent", "lead_id", "subscription_id", "fb_login_id"}
+)
 
 
 class UserDataFinding(BaseModel):
@@ -206,6 +209,18 @@ def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult
                         message=f"Field '{key}' contains non-string value of type {type(item).__name__}.",
                     )
                 )
+                continue
+
+            if key in UNHASHED_META_TRANSPORT_FIELDS:
+                if SHA256_HEX_RE.match(item.strip().lower()):
+                    findings.append(
+                        UserDataFinding(
+                            field=key,
+                            severity="error",
+                            code="hashed_transport_field",
+                            message=f"Transport field '{key}' must remain unhashed for Meta matching.",
+                        )
+                    )
                 continue
 
             if key in HASHED_USER_DATA_FIELDS and SHA256_HEX_RE.match(item):
