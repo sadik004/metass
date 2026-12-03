@@ -430,3 +430,132 @@ def test_chapter9_edge_cases_inf_nan_empty_and_arch_gate() -> None:
         check_mock=True,
     )
     assert test_violations == [], f"arch_gate violations in chapter9 test: {test_violations}"
+
+
+def test_chapter9_live_lab_edge_case_regressions() -> None:
+    """Permanent regressions for Chapter 9 Gate C & expert edge-case probes."""
+    auditor = Chapter9OpsDashboardAuditor()
+
+    # 1. 9.1 new_customer_revenue > backend_revenue, zero target_cpa warning, and 3d > 7d telemetry warning
+    triage_bad = auditor.audit_morning_triage(
+        MorningTriageInput(
+            yesterday_total_spend=Decimal("100.00"),
+            yesterday_purchases=5,
+            yesterday_backend_revenue=Decimal("500.00"),
+            yesterday_new_customer_revenue=Decimal("800.00"),
+            target_cpa=Decimal("0.00"),
+            ads=[
+                TriageAdObservation(
+                    ad_id="ad_corrupt",
+                    spend_last_3d=Decimal("90.00"),
+                    purchases_last_3d=0,
+                    spend_last_7d=Decimal("40.00"),
+                    purchases_last_7d=0,
+                )
+            ],
+        )
+    )
+    assert triage_bad.passed is False
+    assert any("Revenue Integrity" in iss for iss in triage_bad.issues)
+    assert any("Telemetry Integrity" in w for w in triage_bad.warnings)
+    assert any("Target CPA Missing" in w for w in triage_bad.warnings)
+
+    # 2. 9.2 unprofitable MAIN ad blocked from SCALE_20PCT, 0-conv SANDBOX killed despite high hook, non-midnight held
+    cad_rep = auditor.audit_optimization_cadence(
+        OptimizationCadenceInput(
+            ads=[
+                CadenceAdEvaluation(
+                    ad_id="main_u",
+                    zone="MAIN",
+                    spend_7d=Decimal("345.00"),
+                    purchases_7d=10,
+                    break_even_cpa=Decimal("30.00"),
+                    consecutive_profitable_days=3,
+                    proposed_budget_increase_pct=Decimal("20.00"),
+                    proposed_budget_change_hour_local=0,
+                ),
+                CadenceAdEvaluation(
+                    ad_id="sbx_0",
+                    zone="SANDBOX",
+                    spend_7d=Decimal("75.00"),
+                    purchases_7d=0,
+                    target_cpa=Decimal("25.00"),
+                    hook_rate_pct=Decimal("30.00"),
+                    outbound_ctr_pct=Decimal("1.40"),
+                ),
+                CadenceAdEvaluation(
+                    ad_id="ad_15h",
+                    zone="MAIN",
+                    spend_7d=Decimal("200.00"),
+                    purchases_7d=10,
+                    break_even_cpa=Decimal("30.00"),
+                    consecutive_profitable_days=4,
+                    proposed_budget_increase_pct=Decimal("20.00"),
+                    proposed_budget_change_hour_local=15,
+                ),
+            ]
+        )
+    )
+    assert cad_rep.passed is False
+    assert cad_rep.findings[0].action == "HOLD"
+    assert "UNPROFITABLE_CPA_CANNOT_SCALE" in cad_rep.findings[0].codes
+    assert cad_rep.findings[1].action == "PAUSE"
+    assert "PAUSE_SANDBOX_LOSER" in cad_rep.findings[1].codes
+    assert cad_rep.findings[2].action == "HOLD"
+    assert "BUDGET_CHANGE_NOT_AT_MIDNIGHT" in cad_rep.findings[2].codes
+
+    # 3. 9.4 zero target_roas & zero rolling_7d_roas fails, and anomaly keeps inactive stop-loss warning
+    panic_zero = auditor.evaluate_panic_handling(
+        PanicHandlingInput(
+            today_cpm=Decimal("10.00"),
+            avg_7d_cpm=Decimal("10.00"),
+            today_outbound_ctr_pct=Decimal("1.20"),
+            avg_7d_outbound_ctr_pct=Decimal("1.20"),
+            today_cpc=Decimal("0.80"),
+            avg_7d_cpc=Decimal("0.80"),
+            rolling_7d_roas=Decimal("0.00"),
+            target_roas=Decimal("0.00"),
+        )
+    )
+    assert panic_zero.passed is False
+    assert panic_zero.verdict == "ROLLING_7D_UNDERPERFORMING_REVIEW"
+
+    panic_anom = auditor.evaluate_panic_handling(
+        PanicHandlingInput(
+            today_cpm=Decimal("22.00"),
+            avg_7d_cpm=Decimal("11.00"),
+            today_outbound_ctr_pct=Decimal("1.20"),
+            avg_7d_outbound_ctr_pct=Decimal("1.20"),
+            today_cpc=Decimal("0.80"),
+            avg_7d_cpc=Decimal("0.80"),
+            rolling_7d_roas=Decimal("3.50"),
+            target_roas=Decimal("3.00"),
+            automated_stop_loss_active=False,
+        )
+    )
+    assert panic_anom.verdict == "METRIC_ANOMALY_INVESTIGATE"
+    assert any("Stop-Loss" in w for w in panic_anom.warnings)
+
+    # 4. 9.5 omitted scorecard points emit warning & run_audit propagates cadence failure to scaling_blocked
+    sc_partial = auditor.audit_50_point_scorecard(Scorecard50Input(point_results={1: True, 2: True}))
+    assert any("48 point ID(s) omitted" in w for w in sc_partial.warnings)
+
+    unified_cad = auditor.run_audit(
+        Chapter9OpsDashboardInput(
+            ad_account_id="act_c9_cad",
+            optimization_cadence=OptimizationCadenceInput(
+                ads=[
+                    CadenceAdEvaluation(
+                        ad_id="b1",
+                        zone="MAIN",
+                        spend_7d=Decimal("200.00"),
+                        purchases_7d=2,
+                        break_even_cpa=Decimal("30.00"),
+                        proposed_budget_increase_pct=Decimal("20.00"),
+                    )
+                ]
+            ),
+        )
+    )
+    assert unified_cad.overall_passed is False
+    assert unified_cad.scaling_blocked is True

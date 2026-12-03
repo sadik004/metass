@@ -442,6 +442,14 @@ class Chapter9OpsDashboardAuditor:
         )
 
         if (
+            inp.yesterday_new_customer_revenue > inp.yesterday_backend_revenue
+        ):
+            issues.append(
+                f"[9.1 Revenue Integrity] Yesterday new customer revenue ({inp.yesterday_new_customer_revenue}) "
+                f"> backend revenue ({inp.yesterday_backend_revenue})."
+            )
+
+        if (
             inp.yesterday_total_spend > _ZERO
             and inp.target_min_mer > _ZERO
             and yesterday_mer < inp.target_min_mer
@@ -450,9 +458,18 @@ class Chapter9OpsDashboardAuditor:
                 f"[9.1 MER] Yesterday MER {yesterday_mer}x < target floor {inp.target_min_mer}x."
             )
 
+        for ad in inp.ads:
+            if ad.spend_last_3d > ad.spend_last_7d or ad.purchases_last_3d > ad.purchases_last_7d:
+                warnings.append(
+                    f"[9.1 Telemetry Integrity] {ad.ad_id}: 3d metrics (spend={ad.spend_last_3d}, purch={ad.purchases_last_3d}) "
+                    f"exceed 7d metrics (spend={ad.spend_last_7d}, purch={ad.purchases_last_7d})."
+                )
+
         bleeding_ids: list[str] = []
         watchlist_ids: list[str] = []
-        if inp.target_cpa > _ZERO:
+        if inp.target_cpa <= _ZERO and any(ad.spend_last_3d > _ZERO and ad.purchases_last_3d == 0 for ad in inp.ads):
+            warnings.append("[9.1 Target CPA Missing] target_cpa <= 0; bleeding-ad 2x/3x threshold check skipped.")
+        elif inp.target_cpa > _ZERO:
             two_x = inp.target_cpa * _TWO
             three_x = inp.target_cpa * _THREE
             for ad in inp.ads:
@@ -542,22 +559,23 @@ class Chapter9OpsDashboardAuditor:
             recs: list[str] = []
             action = "HOLD"
 
+            unprofitable_main = False
             if ad.zone == "SANDBOX":
+                weak_signal = (
+                    ad.hook_rate_pct < _SANDBOX_MIN_HOOK_PCT
+                    or ad.outbound_ctr_pct < _SANDBOX_MIN_CTR_PCT
+                )
                 if (
                     ad.target_cpa > _ZERO
                     and ad.spend_7d >= ad.target_cpa * _TWO
-                    and ad.purchases_7d <= 1
-                    and (
-                        ad.hook_rate_pct < _SANDBOX_MIN_HOOK_PCT
-                        or ad.outbound_ctr_pct < _SANDBOX_MIN_CTR_PCT
-                    )
+                    and (ad.purchases_7d == 0 or (ad.purchases_7d == 1 and weak_signal))
                 ):
                     codes.append("PAUSE_SANDBOX_LOSER")
                     action = "PAUSE"
                     pause_candidates.append(ad.ad_id)
                     msg = (
                         f"[9.2 Sandbox Kill] {ad.ad_id}: 7d spend {ad.spend_7d} (>= 2x Target CPA) "
-                        f"with {ad.purchases_7d} purchase(s) and weak Hook/CTR."
+                        f"with {ad.purchases_7d} purchase(s)."
                     )
                     issues.append(msg)
                     recs.append(msg)
@@ -571,6 +589,8 @@ class Chapter9OpsDashboardAuditor:
                 if ad.break_even_cpa > _ZERO:
                     if ad.purchases_7d > 0:
                         cpa_7d = _q2(ad.spend_7d / Decimal(ad.purchases_7d))
+                        if cpa_7d > ad.break_even_cpa:
+                            unprofitable_main = True
                         if cpa_7d > _q2(ad.break_even_cpa * _MAIN_KILL_CPA_MULTIPLIER):
                             codes.append("PAUSE_MAIN_BLEEDER")
                             action = "PAUSE"
@@ -601,12 +621,28 @@ class Chapter9OpsDashboardAuditor:
                 recs.append("Brief new opening hook for fatigued creative.")
 
             if ad.proposed_budget_increase_pct is not None and ad.proposed_budget_increase_pct > _ZERO:
+                non_midnight = (
+                    ad.proposed_budget_change_hour_local is not None
+                    and ad.proposed_budget_change_hour_local != 0
+                )
+                if non_midnight:
+                    codes.append("BUDGET_CHANGE_NOT_AT_MIDNIGHT")
+                    warnings.append(
+                        f"[9.2 Midnight Rule] {ad.ad_id}: budget change scheduled at hour "
+                        f"{ad.proposed_budget_change_hour_local}:00 instead of 00:00."
+                    )
+
                 if action == "PAUSE":
                     codes.append("CANNOT_SCALE_PAUSE_CANDIDATE")
                     msg = (
                         f"[9.2 Scale Conflict] {ad.ad_id}: flagged for PAUSE; cannot scale budget by "
                         f"{ad.proposed_budget_increase_pct}%."
                     )
+                    issues.append(msg)
+                    recs.append(msg)
+                elif unprofitable_main:
+                    codes.append("UNPROFITABLE_CPA_CANNOT_SCALE")
+                    msg = f"[9.2 Scale Gate] {ad.ad_id}: 7d CPA exceeds Break-Even CPA {ad.break_even_cpa}; cannot scale."
                     issues.append(msg)
                     recs.append(msg)
                 elif ad.consecutive_profitable_days < 3:
@@ -624,18 +660,8 @@ class Chapter9OpsDashboardAuditor:
                     )
                     issues.append(msg)
                     recs.append(msg)
-                else:
+                elif "POST_ID_NOT_PRESERVED" not in codes and not non_midnight:
                     action = "SCALE_20PCT"
-
-                if (
-                    ad.proposed_budget_change_hour_local is not None
-                    and ad.proposed_budget_change_hour_local != 0
-                ):
-                    codes.append("BUDGET_CHANGE_NOT_AT_MIDNIGHT")
-                    warnings.append(
-                        f"[9.2 Midnight Rule] {ad.ad_id}: budget change scheduled at hour "
-                        f"{ad.proposed_budget_change_hour_local}:00 instead of 00:00."
-                    )
 
             findings.append(
                 OptimizationCadenceFinding(
@@ -733,6 +759,11 @@ class Chapter9OpsDashboardAuditor:
             and inp.today_cpc > _q2(inp.avg_7d_cpc * _PANIC_METRIC_SPIKE_RATIO)
         )
 
+        if not inp.automated_stop_loss_active:
+            warnings.append(
+                "[9.4 Stop-Loss] Automated Stop-Loss guardrail is inactive; enable protection rule."
+            )
+
         if cpm_spiked or ctr_collapsed or cpc_spiked:
             issues.append(
                 "[9.4 Metric Anomaly] Intraday CPM/CTR/CPC deviated >50% from 7-day baseline; investigate delivery."
@@ -749,14 +780,9 @@ class Chapter9OpsDashboardAuditor:
                 issues=issues,
             )
 
-        if not inp.automated_stop_loss_active:
-            warnings.append(
-                "[9.4 Stop-Loss] Automated Stop-Loss guardrail is inactive; enable protection rule."
-            )
-
-        if inp.rolling_7d_roas < inp.target_roas:
+        if inp.rolling_7d_roas < inp.target_roas or (inp.rolling_7d_roas == _ZERO and inp.target_roas == _ZERO):
             issues.append(
-                f"[9.4 7d Rolling ROAS] 7-day rolling ROAS {inp.rolling_7d_roas}x < target {inp.target_roas}x."
+                f"[9.4 7d Rolling ROAS] 7-day rolling ROAS {inp.rolling_7d_roas}x < target {inp.target_roas}x (or 0.00 target/ROAS)."
             )
             return PanicHandlingReport(
                 verdict="ROLLING_7D_UNDERPERFORMING_REVIEW",
@@ -797,6 +823,11 @@ class Chapter9OpsDashboardAuditor:
         unknown_ids = sorted(pid for pid in inp.point_results if pid not in _SCORECARD_CATALOG)
         if unknown_ids:
             warnings.append(f"[9.5 Scorecard] Ignored unknown point IDs: {unknown_ids}")
+        missing_ids = [pid for pid in range(1, 51) if pid not in inp.point_results]
+        if missing_ids:
+            warnings.append(
+                f"[9.5 Scorecard] {len(missing_ids)} point ID(s) omitted from input and defaulted to False."
+            )
 
         cat_passed: dict[str, int] = {cat: 0 for cat in _CATEGORY_ORDER}
         cat_failed_ids: dict[str, list[int]] = {cat: [] for cat in _CATEGORY_ORDER}
@@ -902,14 +933,10 @@ class Chapter9OpsDashboardAuditor:
             priority_fix_plan.extend(rep.issues)
 
         scaling_blocked = bool(
-            (
-                triage_rep is not None
-                and (
-                    triage_rep.runaway_spend_detected
-                    or not triage_rep.passed
-                )
-            )
-            or (panic_rep is not None and panic_rep.verdict == "REAL_OUTAGE_INTERVENE")
+            (triage_rep is not None and (triage_rep.runaway_spend_detected or not triage_rep.passed))
+            or (cadence_rep is not None and not cadence_rep.passed)
+            or (dash_rep is not None and not dash_rep.passed)
+            or (panic_rep is not None and not panic_rep.passed)
             or (score_rep is not None and score_rep.tier == "CRITICAL")
         )
         overall_passed = all(rep.passed for rep in sub_reports)
