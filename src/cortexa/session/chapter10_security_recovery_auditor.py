@@ -560,12 +560,21 @@ class Chapter10SecurityRecoveryAuditor:
             f"and reinstate our ad account. Thank you."
         )
 
+        has_appeal_identity = bool(
+            inp.ad_account_id.strip() and inp.brand_name.strip() and inp.website_url.strip()
+        )
+        if inp.restriction_detected and not has_appeal_identity:
+            warnings.append(
+                "APPEAL_IDENTITY_INCOMPLETE: Provide ad_account_id, brand_name, and website_url before submitting appeal."
+            )
+
         appeal_ready = (
             inp.restriction_detected
             and inp.is_false_positive
             and inp.rejected_ads_deleted_before_appeal
             and inp.landing_page_cleaned_before_appeal
             and not cooldown_violation
+            and has_appeal_identity
         )
 
         return AppealSopReport(
@@ -695,7 +704,11 @@ class Chapter10SecurityRecoveryAuditor:
                     f"{_DISASTER_RECOVERY_SLA_MINUTES}m (2-hour target)."
                 )
 
-        failover_completed = (completed_steps == len(steps)) and not inp.reused_flagged_payment_card
+        failover_completed = (
+            (completed_steps == len(steps))
+            and not inp.reused_flagged_payment_card
+            and not inp.page_banned
+        )
         pixel_reusable = not inp.page_banned
 
         return DisasterRecoveryReport(
@@ -783,8 +796,11 @@ class Chapter10SecurityRecoveryAuditor:
             issues.extend(dr_rep.issues)
             warnings.extend(dr_rep.warnings)
             fix_plan.extend(dr_rep.issues)
-            if inp.disaster_recovery.reused_flagged_payment_card or (
-                inp.disaster_recovery.main_account_disabled and not dr_rep.failover_completed
+            if (
+                inp.disaster_recovery.reused_flagged_payment_card
+                or inp.disaster_recovery.page_banned
+                or not dr_rep.sla_120m_met
+                or (inp.disaster_recovery.main_account_disabled and not dr_rep.failover_completed)
             ):
                 scaling_blocked = True
 

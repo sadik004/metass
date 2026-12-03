@@ -175,3 +175,12 @@
   - **9.5 50-Point Scorecard**: Warned when any of `1..50` points are omitted and propagated `9.2`/`9.3`/`9.4` failures into `run_audit().scaling_blocked = True`.
 - **Track 2 Spec**: Saved to `docs/ch9_meta_api_dashboard_spec.md` & mirrored to `G:\My Drive\Meta\Automata` (Web Gemini Google Doc append timed out twice; sync to `SaaS MCP Software` in a fresh Web Gemini chat).
 - **Next Up**: Chapter 10.
+
+
+## Chapter 10 (Policy Firewall, BM Security, Appeal SOP, CFS Health & 2h Disaster Recovery, 10.1–10.5) — PASSED (5/5)
+- **Live UI + Pure-Decimal Auditor Fixes (`chapter10_security_recovery_auditor.py`)**:
+  - Verified live Chrome `Special Ad Categories`, `Ad setup`, `Destination` cards + `All tools` (`Ads Manager`, `Events Manager`, `Billing & payments`).
+  - **10.3 Appeal SOP**: Required non-empty `ad_account_id`, `brand_name`, `website_url` for `appeal_ready=True` (warned `APPEAL_IDENTITY_INCOMPLETE` otherwise).
+  - **10.5 Disaster Recovery**: Required `not page_banned` for `failover_completed=True` and propagated `page_banned` / `not sla_120m_met` to `run_audit().scaling_blocked=True`.
+- **Reports & Track 2 Spec**: `docs/ch10_live_audit_report.md` & `docs/ch10_meta_api_dashboard_spec.md` synced to `G:\My Drive\Meta\Automata`.
+- **Next Up**: Chapter 11.

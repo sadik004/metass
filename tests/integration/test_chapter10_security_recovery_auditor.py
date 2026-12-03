@@ -421,3 +421,36 @@ def test_chapter10_edge_cases_inf_nan_empty_and_arch_gate(tmp_path: Path) -> Non
         check_mock=True,
     )
     assert test_violations == [], f"arch_gate violations in chapter10 test: {test_violations}"
+
+
+def test_chapter10_live_lab_edge_case_regressions() -> None:
+    """Permanent regressions for Chapter 10 Gate C edge-case fixes."""
+    auditor = Chapter10SecurityRecoveryAuditor()
+
+    # 1. 10.3 appeal_ready requires real account/brand/website identity (no template placeholders)
+    blank_appeal = auditor.audit_appeal_sop(
+        AppealSopInput(
+            restriction_detected=True,
+            is_false_positive=True,
+            rejected_ads_deleted_before_appeal=True,
+            landing_page_cleaned_before_appeal=True,
+        )
+    )
+    assert blank_appeal.appeal_ready is False
+    assert any("APPEAL_IDENTITY_INCOMPLETE" in w for w in blank_appeal.warnings)
+
+    # 2. 10.5 failover_completed is False when page_banned=True, and SLA breach blocks scaling
+    dr_banned = auditor.run_audit(
+        Chapter10SecurityRecoveryInput(
+            ad_account_id="act_ch10_ban",
+            disaster_recovery=DisasterRecoveryInput(
+                main_account_disabled=False,
+                page_banned=True,
+                recovery_elapsed_minutes=Decimal("150"),
+            ),
+        )
+    )
+    assert dr_banned.disaster_recovery is not None
+    assert dr_banned.disaster_recovery.failover_completed is False
+    assert dr_banned.disaster_recovery.sla_120m_met is False
+    assert dr_banned.scaling_blocked is True
