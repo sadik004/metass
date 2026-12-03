@@ -76,3 +76,14 @@
   - `3.5`: 5-Step CPM Spike Audit (`Breakdown -> Delivery`, `auction_overlap_pct >= 20%` flagging `CPM_SPIKE_AUCTION_OVERLAP`, `run_audit` `mixed_pressure` 15-finding P0->P1->P2 plan) + **196 passed in 6.01s (0 warnings)**.
   - **Dual Ch3 Specs Committed:** `docs/ch3_api_software_product_spec.md` (14,260 chars) & `docs/ch3_meta_api_dashboard_spec.md` (14,911 chars).
   - **Next Up:** Chapter 4 (Bid Strategy & Pacing Control, `৪.১ – ৪.৫`).
+
+
+## Pre-Chapter 4 Engine, Anti-Bot & Token-Efficiency Upgrades (Verified & Reviewed)
+- **One-Command Web Gemini Bridge (`gemini_cdp.py ask --file <prompt> --out <out_md>`)**:
+  - Replaced manual `send` + `sleep` + `extract` polling with `ask`, tracking `responseCount`, `responseText`, and visible `canvasText` independently so an open Canvas never stalls subsequent chat turns. Pinned `--target-url` (`https://gemini.google.com/app/ea5aa63620ca7931`), rejected empty prompts, and exited `2` with `"status": "TIMEOUT"` on timeout.
+- **Human-Like Cortexa Click & Visible Red Cursor (`E:\Cortexa\src\cortexa\session\live_mcp_session.py`)**:
+  - `_resolve_visible_locator()` prioritizes `visible=true` to bypass hidden React duplicates; smoothly scrolls targets into view (`scrollIntoView({behavior:'smooth', block:'center', inline:'center'})`), picks inner-60% human hitbox offset (`_human_inner_offset`), animates `CostelloSaccadicBezierEngine` with jittered step delays (`8ms–24ms`), draws live red cursor + badge (`#__cortexa_cursor__`), dwells (`250ms–750ms`), and clicks with randomized hold (`45ms–115ms`). `_async_type_text` delegates focus to `_async_click` (no raw `page.click()` teleport).
+- **Meta v27.0 Scope Preflight & Direct Mapper (`e:\Automata\src\cortexa\session\chapter2_live_clients.py`)**:
+  - Added `preflight_token_scopes()` (uses `Authorization: Bearer` on `/me/permissions` by default so tokens never leak in URL query params; `/debug_token` only with explicit `app_access_token`) and `build_chapter3_input_from_v27()`.
+  - **Key Review Bug Fixes**: Avoided `"CAP" in "LOWEST_COST_WITHOUT_CAP"` substring bug via explicit allowlist; selected first matching priority `action_type` instead of summing overlapping purchase aliases (preventing 3x conversion/revenue overcount); clamped zero-spend `base_cpm` (`>= 0.01`) and `ear` (`0.0000`..`1.0000`) with `ROUND_HALF_UP`; preferred `learning_stage_info.conversions` for 7d learning count.
+- **Chapter 4 Execution Rule**: User explicitly requested **raw human-like clicking with the visible red visual cursor** in Meta Ads Manager (no Graph API calls for Chapter 4 live demo).
