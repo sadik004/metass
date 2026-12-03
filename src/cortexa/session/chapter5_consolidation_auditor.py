@@ -47,7 +47,15 @@ _LEGACY_SMART_PROMOTION_TYPES = frozenset(
     {"AUTOMATED_SHOPPING_ADS", "SMART_APP_PROMOTION"}
 )
 _SPECIAL_AD_CATEGORIES = frozenset(
-    {"HOUSING", "EMPLOYMENT", "FINANCIAL_PRODUCTS_SERVICES", "CREDIT"}
+    {
+        "HOUSING",
+        "EMPLOYMENT",
+        "CREDIT",
+        "FINANCIAL_PRODUCTS_SERVICES",
+        "FINANCIAL_PRODUCTS_AND_SERVICES",
+        "ISSUES_ELECTIONS_POLITICS",
+        "SOCIAL_ISSUES_ELECTIONS_POLITICS",
+    }
 )
 _CAMPAIGN_TAXONOMY_RE = re.compile(
     r"^[A-Z]{2,4}_[A-Z0-9]+_(?:SCALE|TEST|RET|ASC|CBO)_[A-Z0-9-]+$"
@@ -820,6 +828,7 @@ class Chapter5StructureAuditor:
                 assert rate is not None
                 has_perf_degradation = (
                     pair.weaker_adset_status == "LEARNING_LIMITED"
+                    or pair.weaker_adset_cpa == _ZERO
                     or pair.weaker_adset_cpa > pair.target_cpa
                     or pair.weaker_adset_budget_utilization_pct < _MIN_ACTIVE_SPEND_PCT
                 )
@@ -960,7 +969,7 @@ class Chapter5StructureAuditor:
                 item.targeting_mode == "LEGACY_INTEREST_STACK"
                 or (
                     not item.is_niche_b2b
-                    and item.targeting_mode == "ADVANTAGE_SUGGESTION"
+                    and item.targeting_mode in ("ADVANTAGE_SUGGESTION", "TRUE_BROAD")
                     and item.audience_suggestion_count > 0
                     and item.frequency_7d >= _BROAD_MIN_FREEDOM_FREQ
                 )
@@ -1013,11 +1022,13 @@ class Chapter5StructureAuditor:
 
         violations: List[str] = []
         for cname in cleanup.campaign_names:
-            if not _CAMPAIGN_TAXONOMY_RE.match(cname):
-                violations.append(f"CAMPAIGN:{cname}")
+            cname_clean = cname.strip()
+            if not _CAMPAIGN_TAXONOMY_RE.match(cname_clean):
+                violations.append(f"CAMPAIGN:{cname_clean}")
         for aname in cleanup.ad_names:
-            if not _AD_TAXONOMY_RE.match(aname):
-                violations.append(f"AD:{aname}")
+            aname_clean = aname.strip()
+            if not _AD_TAXONOMY_RE.match(aname_clean):
+                violations.append(f"AD:{aname_clean}")
 
         if violations:
             findings.append(

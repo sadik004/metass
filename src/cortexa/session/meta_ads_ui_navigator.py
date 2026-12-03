@@ -399,6 +399,11 @@ class MetaAdsUiNavigator:
     ) -> dict[str, Any]:
         """Switch between Campaigns, Ad sets, and Ads SPA tabs with zero page.goto() reload."""
         page = self._page(session_id)
+        load_deadline = asyncio.get_running_loop().time() + min(5.0, timeout_ms / 1000.0)
+        while asyncio.get_running_loop().time() < load_deadline:
+            if not await self._has_visible(page, ':text-is("Loading...")'):
+                break
+            await asyncio.sleep(0.20)
         tab_selectors = (
             f'[role="tab"]:has-text("{tab_name}")',
             f'[role="tablist"] :text-is("{tab_name}")',
@@ -618,19 +623,22 @@ class MetaAdsUiNavigator:
         session_id: str,
         text: str,
         *,
+        exact: bool = False,
         max_scrolls: int = 14,
         step_delta_y: float = 360.0,
         drawer_x_ratio: float = 0.62,
         drawer_y_ratio: float = 0.50,
     ) -> dict[str, Any]:
-        """Organically WheelEvent-scroll Meta's right-hand Edit drawer until target text is in view."""
+        """Organically WheelEvent-scroll Meta's center Edit drawer pane until target text is in view."""
         page = self._page(session_id)
         vp_w, vp_h = await self._mgr._get_viewport_size(page)
         pane_x = vp_w * drawer_x_ratio
         pane_y = vp_h * drawer_y_ratio
         margin_y = 32.0
+        min_pane_x = vp_w * 0.16
+        max_pane_x = vp_w * 0.72
 
-        locator = page.get_by_text(text, exact=False)
+        locator = page.get_by_text(text, exact=exact)
 
         for step in range(max_scrolls + 1):
             count = await locator.count()
@@ -639,7 +647,12 @@ class MetaAdsUiNavigator:
                 if not await cand.is_visible():
                     continue
                 box = await cand.bounding_box()
-                if box and box["y"] >= margin_y and (box["y"] + box["height"]) <= (vp_h - margin_y):
+                if (
+                    box
+                    and min_pane_x <= box["x"] < max_pane_x
+                    and box["y"] >= margin_y
+                    and (box["y"] + box["height"]) <= (vp_h - margin_y)
+                ):
                     return {
                         "ok": True,
                         "found": True,
