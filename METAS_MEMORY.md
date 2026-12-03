@@ -103,3 +103,13 @@
   - **4.5 Pacing Control, Midnight Burn & ASL**: Verified `Budget scheduling: None selected`, `Breakdown > By Time`, and Billing `Payment settings` (`Daily spending limit: $300.00`, `Funds: $0.00`, `Account spending limit: None set`); verified full `run_audit()` pass (`normal_high_opportunity_flex`) vs 10-finding `midnight_spike_burnout` crisis (`P0 -> P1`).
 - **Dual Specs Committed**: `docs/ch4_api_software_product_spec.md` & `docs/ch4_meta_api_dashboard_spec.md`.
 - **Next Up**: Chapter 5 (Account Consolidation & Advantage+ Sales Campaigns).
+
+## Post-Chapter 4 Engine & Anti-Bot Hardening (Verified & Reviewed)
+- **Cortexa `LiveMCPSessionManager` (`E:\Cortexa\src\cortexa\session\live_mcp_session.py`)**:
+  - `_human_scroll_to_locator()`: Uses authentic `page.mouse.wheel(0, dy)` over the nearest scrollable React pane (updating `session.mouse_pos` so Bezier never teleports backwards!).
+  - `_async_hover()`: Added Bezier + `WheelEvent` scroll + `#__cortexa_cursor__` badge + `0.45s–0.95s` hover dwell for Meta flyouts/tooltips.
+  - `_async_open_session()`: Reuses already-open CDP tab matching `host` + `act_id` (`reused_tab=True, reloaded=False`) without `page.goto()` reloads.
+  - `_async_get_snapshot()`: Added `[aria-haspopup]` + verified `SNAP_COUNT=100` on Meta Ads Manager (`include_elements=True`).
+  - `_async_close_session()`: Guarded benign Windows CDP detach pipe errors (`_CDP_DETACH_ERRORS`) + `0.05s` transport drain.
+- **Automata `MetaAdsUiNavigator` (`src/cortexa/session/meta_ads_ui_navigator.py`)**:
+  - Reusable SPA-first navigator: `dismiss_create_view()`, `open_campaign_edit_drawer()`, `switch_to_adset_panel()`, `close_edit_drawer_cleanly()`, `switch_table_tab()` — using `_first_visible`/`_last_visible` + `_human_box_point` inner-60% offsets.
