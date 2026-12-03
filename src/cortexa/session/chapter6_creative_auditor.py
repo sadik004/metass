@@ -15,6 +15,7 @@ Strict engineering invariants:
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,7 +26,20 @@ _HUNDRED = Decimal("100")
 _Q2 = Decimal("0.01")
 
 _ACTIVE_STATUSES = frozenset({"ACTIVE", "LEARNING", "LEARNING_LIMITED", "UNKNOWN"})
-_INACTIVE_STATUSES = frozenset({"PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "ARCHIVED", "DELETED"})
+_INACTIVE_STATUSES = frozenset(
+    {
+        "PAUSED",
+        "CAMPAIGN_PAUSED",
+        "ADSET_PAUSED",
+        "ARCHIVED",
+        "DELETED",
+        "DRAFT",
+        "IN_PROCESS",
+        "PENDING_REVIEW",
+        "PREAPPROVED",
+        "DISAPPROVED",
+    }
+)
 
 
 def _q2(value: Decimal) -> Decimal:
@@ -434,8 +448,16 @@ class Chapter6CreativeAuditor:
 
             if ad.cpa_7d == _ZERO and ad.cpa_30d_avg > _ZERO:
                 cpa_surge_pct = _q2(_ZERO)
+                triggers.append(
+                    f"7d conversions dropped to 0 (cpa_7d=0.00 vs 30d avg {ad.cpa_30d_avg})"
+                )
+                is_warning = True
+                if ad.frequency_7d >= Decimal("2.50") or (
+                    ad.ftir_pct is not None and ad.ftir_pct < Decimal("50.00")
+                ):
+                    is_critical = True
                 warnings.append(
-                    f"[6.1] Ad {ad.ad_id} ({ad.ad_name}): cpa_7d is 0 while cpa_30d_avg={ad.cpa_30d_avg} (0 conversions in 7d); CPA surge skipped."
+                    f"[6.1] Ad {ad.ad_id} ({ad.ad_name}): cpa_7d is 0 while cpa_30d_avg={ad.cpa_30d_avg} (0 conversions in 7d)."
                 )
             elif ad.cpa_7d > _ZERO and ad.cpa_30d_avg > _ZERO:
                 cpa_surge_pct = _pct(ad.cpa_7d - ad.cpa_30d_avg, ad.cpa_30d_avg)
@@ -469,6 +491,9 @@ class Chapter6CreativeAuditor:
                 if ad.frequency_7d >= Decimal("6.00"):
                     triggers.append(f"Retargeting 7d Frequency {ad.frequency_7d} >= 6.00")
                     is_critical = True
+                elif ad.frequency_7d >= Decimal("5.00"):
+                    triggers.append(f"Retargeting 7d Frequency {ad.frequency_7d} >= 5.00 (early watch)")
+                    is_warning = True
             else:
                 if ad.frequency_7d >= Decimal("3.50"):
                     triggers.append(f"Cold 7d Frequency {ad.frequency_7d} >= 3.50")
@@ -557,6 +582,11 @@ class Chapter6CreativeAuditor:
                     f"[6.2] Sandbox budget share is {share_pct}% (> 25.00% target); avoid starving main scaling campaigns."
                 )
 
+        if inp.target_cpa <= _ZERO:
+            warnings.append(
+                f"[6.2] Sandbox '{inp.campaign_name}' has target_cpa <= 0; no concept can pass WINNER_READY without a positive target_cpa."
+            )
+
         for c in inp.concepts:
             c_issues: list[str] = []
             mode = _norm_upper(c.format_mode, "FLEXIBLE_3_2_2")
@@ -576,7 +606,12 @@ class Chapter6CreativeAuditor:
 
             status: Literal["WINNER_READY", "TESTING", "UNDERFUNDED", "OVERFUNDED", "FAILED_GATE"] = "TESTING"
             if inp.target_cpa > _ZERO:
-                if c.daily_budget < inp.target_cpa:
+                if c.spend >= inp.target_cpa * Decimal("2") and c.conversions == 0:
+                    c_issues.append(
+                        f"0-conversion sandbox loser: spent {c.spend} (>= 2x Target CPA {inp.target_cpa * Decimal('2')}) with 0 conversions."
+                    )
+                    status = "FAILED_GATE"
+                elif c.daily_budget < inp.target_cpa:
                     c_issues.append(
                         f"Daily budget {c.daily_budget} < 1x Target CPA ({inp.target_cpa}); underfunded for 3-5 day signal."
                     )
@@ -591,7 +626,7 @@ class Chapter6CreativeAuditor:
             if c_issues and any("error_subcode 1885998" in msg for msg in c_issues):
                 status = "FAILED_GATE"
 
-            cpa_ok = inp.target_cpa <= _ZERO or (c.cpa > _ZERO and c.cpa <= inp.target_cpa)
+            cpa_ok = inp.target_cpa > _ZERO and c.cpa > _ZERO and c.cpa <= inp.target_cpa
             if (
                 not c_issues
                 and c.runtime_days >= 3
@@ -652,9 +687,20 @@ class Chapter6CreativeAuditor:
                 f"[6.3] Andromeda Retrieval Suppression risk: Creative Similarity Score {inp.similarity_score_pct}% > 60.00%."
             )
 
-        if inp.ads and len(format_angle_pairs) < 4:
+        if not inp.ads:
+            if inp.monthly_spend > _ZERO:
+                issues.append(
+                    f"[6.3] No active ads supplied at ${inp.monthly_spend}/mo spend; cannot satisfy Andromeda creative diversity."
+                )
+            else:
+                warnings.append("[6.3] No active ads supplied for diversity audit.")
+        elif len(format_angle_pairs) < 4:
             issues.append(
                 f"[6.3] Low Creative Diversity: only {len(format_angle_pairs)} distinct (format, angle) combinations (need >= 4-5 to unlock Andromeda audience pockets)."
+            )
+        if inp.ads and len(formats) < 2:
+            warnings.append(
+                "[6.3] Single-format homogeneity: only 1 creative format active; add 9:16 Reels/Video alongside Static/Carousel."
             )
         if inp.ads and len(styles) < 2:
             warnings.append(
@@ -696,7 +742,11 @@ class Chapter6CreativeAuditor:
 
         for c in inp.candidates:
             c_issues: list[str] = []
-            cpa_ok = c.target_cpa <= _ZERO or (c.sandbox_cpa > _ZERO and c.sandbox_cpa <= c.target_cpa)
+            if c.target_cpa <= _ZERO:
+                warnings.append(
+                    f"[6.4] Ad {c.ad_id}: target_cpa <= 0; cannot mark qualified_for_graduation without a positive target_cpa."
+                )
+            cpa_ok = c.target_cpa > _ZERO and c.sandbox_cpa > _ZERO and c.sandbox_cpa <= c.target_cpa
             qualified = c.sandbox_days_running >= 3 and c.sandbox_conversions >= 3 and cpa_ok
 
             method = c.graduation_method
@@ -722,6 +772,11 @@ class Chapter6CreativeAuditor:
                     c_issues.append(
                         "Missing effective_object_story_id for Use Existing Post verification; always graduate using effective_object_story_id."
                     )
+                elif not c.is_instagram_only_placement and not re.fullmatch(r"\d+_\d+", sb_eff):
+                    post_id_preserved = False
+                    c_issues.append(
+                        f"Invalid effective_object_story_id format '{sb_eff}'; expected '<pageId>_<postId>'."
+                    )
                 elif sb_eff != main_eff:
                     post_id_preserved = False
                     c_issues.append(
@@ -732,10 +787,10 @@ class Chapter6CreativeAuditor:
                         f"[6.4] Ad {c.ad_id}: object_story_id differs from effective_object_story_id ({sb_eff}); correctly using effective_object_story_id."
                     )
 
-                if c.is_instagram_only_placement:
-                    warnings.append(
-                        f"[6.4] Ad {c.ad_id}: Instagram-only placements use separate IG media ID namespace (cannot pass Facebook pageId_postId)."
-                    )
+            if c.is_instagram_only_placement:
+                warnings.append(
+                    f"[6.4] Ad {c.ad_id}: Instagram-only placements use separate IG media ID namespace (cannot pass Facebook pageId_postId)."
+                )
 
             if c.sandbox_adset_paused and (c.main_days_running < 2 or c.main_conversions == 0):
                 safe_pause_ok = False
@@ -778,9 +833,9 @@ class Chapter6CreativeAuditor:
             oc = Decimal(ad.outbound_clicks)
             purch = Decimal(ad.purchases)
 
-            if ad.impressions == 0:
+            if ad.impressions < 500:
                 warnings.append(
-                    f"[6.5] Ad {ad.ad_id} ({ad.ad_name}) has 0 impressions (insufficient data); skipped performance grading."
+                    f"[6.5] Ad {ad.ad_id} ({ad.ad_name}) has {ad.impressions} impressions (< 500 insufficient data); skipped performance grading."
                 )
                 findings.append(
                     CreativePerformanceFinding(
@@ -813,7 +868,11 @@ class Chapter6CreativeAuditor:
             hold_grade: Optional[Literal["GOOD", "AVERAGE", "WEAK"]] = None
 
             if ad.is_video:
-                hook_rate = _pct(v3, imp)
+                if ad.video_3s_plays > ad.impressions:
+                    warnings.append(
+                        f"[6.5] Ad {ad.ad_id} ({ad.ad_name}): telemetry anomaly video_3s_plays ({ad.video_3s_plays}) > impressions ({ad.impressions}); clamping Hook Rate to 100.00%."
+                    )
+                hook_rate = min(_pct(v3, imp), Decimal("100.00"))
                 if hook_rate >= Decimal("30.00"):
                     hook_grade = "GOOD"
                 elif hook_rate >= Decimal("25.00"):
@@ -828,7 +887,11 @@ class Chapter6CreativeAuditor:
                         f"[6.5] Ad {ad.ad_id} ({ad.ad_name}) has 0 3s video plays; Hold Rate skipped until video views accrue."
                     )
                 else:
-                    hold_rate = _pct(tp, v3)
+                    if ad.thruplays > ad.video_3s_plays:
+                        warnings.append(
+                            f"[6.5] Ad {ad.ad_id} ({ad.ad_name}): telemetry anomaly thruplays ({ad.thruplays}) > video_3s_plays ({ad.video_3s_plays}); clamping Hold Rate to 100.00%."
+                        )
+                    hold_rate = min(_pct(tp, v3), Decimal("100.00"))
                     if hold_rate >= Decimal("25.00"):
                         hold_grade = "GOOD"
                     elif hold_rate >= Decimal("15.00"):
