@@ -113,3 +113,26 @@
   - `_async_close_session()`: Guarded benign Windows CDP detach pipe errors (`_CDP_DETACH_ERRORS`) + `0.05s` transport drain.
 - **Automata `MetaAdsUiNavigator` (`src/cortexa/session/meta_ads_ui_navigator.py`)**:
   - Reusable SPA-first navigator: `dismiss_create_view()`, `open_campaign_edit_drawer()`, `switch_to_adset_panel()`, `close_edit_drawer_cleanly()`, `switch_table_tab()` — using `_first_visible`/`_last_visible` + `_human_box_point` inner-60% offsets.
+
+
+## Chapter 5 (Account Consolidation, Advantage+ Sales v27.0, Overlap & Hygiene, 5.1–5.5) — PASSED (5/5 + Anti-Bot Hardening)
+- **Live Account Audited (`act_315927032853094`, Human Red Cursor, Zero Graph API Calls)**:
+  - **5.1 Power5/Andromeda & HHI**: Verified `Campaigns` / `Ad sets` / `Ads` SPA tabs and `Ad setup -> Create ad` (`Use existing post` path). Patched `ACCOUNT_FRAGMENTATION_SEVERE` to catch `LEARNING`-only fragmentation when `HHI < 0.2500`, and `SCALE_CAMPAIGN_SPEND_SHARE_LOW` to catch `0.00%` scale share when active/test spend exists.
+  - **5.2 Unified Advantage+ Sales (`v27.0`)**: Verified all 3 Advantage+ levers ON (`Campaign budget`, `Advantage+ audience`, `Placements: Advantage+ on`), `Breakdown -> Audience segments`, and `Advertising settings -> Audience segments` (`Engaged audience - Not defined`, `Existing customers - Not defined`). Patched `EXISTING_CUSTOMER_SPEND_BLOAT` cap bypass (`uses_two_adset_customer_cap_split=True`) and added `AUDIENCE_SEGMENT_UNKNOWN_DOMINANT` (`unknown > 50.00%`).
+  - **5.3 Auction Overlap & Sandbox-to-Scale Duplicate Leaks**: Verified `Inspect` absent on `In draft` ad set and `0` audiences in `Audiences`. Patched `has_perf_degradation` to flag `weaker_adset_cpa == Decimal("0.00")` on eligible (`>= 5d & >= 500 imp`) ad sets at `>= 30%` overlap while keeping profitable `LEARNING` ad sets in `watch`.
+  - **5.4 Broad Targeting & Special Ad Categories**: Verified `Special Ad Categories: NONE` and True Broad `Locations: Bangladesh` + empty `Suggest an audience`. Added `FINANCIAL_PRODUCTS_AND_SERVICES`, `ISSUES_ELECTIONS_POLITICS`, `SOCIAL_ISSUES_ELECTIONS_POLITICS` to `_SPECIAL_AD_CATEGORIES`, and caught `TRUE_BROAD` with `audience_suggestion_count > 0`.
+  - **5.5 Surgical Cleanup & Taxonomy**: Verified `Attribution setting` (under `Show more options`) and empty `URL parameters` (`Build a URL parameter`). Added `.strip()` before campaign/ad taxonomy regex while keeping `_V\d+` strict uppercase (`37a0085`).
+- **Post-Chapter 5 Anti-Bot & Engine Upgrades (`273c3a2`, `4cc7343` + `live_mcp_session.py`)**:
+  - `_verify_unoccluded_target()` (`document.elementFromPoint`, collapsed-ancestor clip check, `shared_pointer_row_overlay_hit` excluding `input, [role="switch"], [role="checkbox"]`) prevents clicking hidden collapsed-sidebar controls over table toggles.
+  - Fixed `_resolve_visible_locator()` (removed buggy `base.locator("visible=true")` descendant shortcut); added `_async_human_wheel_scroll()`, `navigate_left_nav()`, `open_breakdown_and_search()` (human typing + `Loading...` wait), `scroll_drawer_to_text()` (center-pane filter `0.16 <= x < 0.72`), and `pw_to_stop.stop()` on Windows close (zero pipe warnings).
+- **Track 2 Spec Synced & Committed**: `docs/ch5_meta_api_dashboard_spec.md` (`1bebbfc`) + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
+
+## Chapter 6 (Creative Fatigue, Sandbox, Andromeda Diversity, Graduation & 4-Metric Matrix, 6.1–6.5) — PASSED (5/5, `d136cfb`)
+- **5/5 Live UI + Pure-Decimal Auditor Fixes (`chapter6_creative_auditor.py`)**:
+  - **6.1 Fatigue & FTIR**: Expanded `_INACTIVE_STATUSES` (`DRAFT`, `IN_PROCESS`, `PENDING_REVIEW`, `PREAPPROVED`, `DISAPPROVED`), escalated `cpa_7d == 0` with `cpa_30d_avg > 0` (`WARNING` / `CRITICAL` if `freq >= 2.50` or `FTIR < 50%`), added Retargeting `5.00–5.99` `WARNING`.
+  - **6.2 DCT / Flexible & Sandbox**: Added `spend >= 2x target_cpa & conversions == 0 -> FAILED_GATE` kill-gate; blocked `WINNER_READY` when `target_cpa <= 0`.
+  - **6.3 Creative Diversity & Andromeda**: Added `len(formats) < 2` single-format homogeneity warning and failed `ads=[]` when `monthly_spend > 0`.
+  - **6.4 Post ID Graduation**: Blocked `qualified_for_graduation` when `target_cpa <= 0`, enforced `^\d+_\d+$` on non-IG `effective_object_story_id`, dedented `is_instagram_only_placement` warning out of `USE_EXISTING_POST`.
+  - **6.5 4-Metric Matrix**: Raised low-volume guard to `impressions < 500`, warned and clamped `100.00%` when `thruplays > video_3s_plays` or `video_3s_plays > impressions`.
+- **Track 2 Spec Synced & Committed**: `docs/ch6_meta_api_dashboard_spec.md` (`8a17b1d`) + appended to `SaaS MCP Software` Google Doc (`1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY`).
+- **Next Up**: Chapter 7.
