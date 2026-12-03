@@ -46,7 +46,18 @@ _CAP_BID_STRATEGIES = frozenset(
     }
 )
 _INACTIVE_STATUSES = frozenset(
-    {"PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "ARCHIVED", "DELETED"}
+    {
+        "PAUSED",
+        "CAMPAIGN_PAUSED",
+        "ADSET_PAUSED",
+        "ARCHIVED",
+        "DELETED",
+        "DRAFT",
+        "IN_PROCESS",
+        "PENDING_REVIEW",
+        "PREAPPROVED",
+        "DISAPPROVED",
+    }
 )
 _ABO_REQUIRED_ROLES = frozenset({"SANDBOX_TEST", "GEO_GUARANTEE"})
 _CBO_REQUIRED_ROLES = frozenset({"MAIN_SCALE", "ASC"})
@@ -669,14 +680,13 @@ class Chapter7BudgetScalingAuditor:
         valid_horizontal_count = 0
         for camp in inp.campaigns:
             codes: list[str] = []
-            has_differentiator = any(
-                (
-                    camp.distinct_offer_or_landing_page,
-                    camp.distinct_product_or_catalog_set,
-                    camp.distinct_geo,
-                    camp.distinct_bid_strategy,
-                )
-            )
+            pillar_flag_map = {
+                "NEW_OFFER_BUNDLE": camp.distinct_offer_or_landing_page,
+                "SECONDARY_BESTSELLER_DPA": camp.distinct_product_or_catalog_set,
+                "NEW_GEO": camp.distinct_geo,
+                "BID_DIVERSIFICATION": camp.distinct_bid_strategy,
+            }
+            has_differentiator = pillar_flag_map.get(camp.pillar, False)
             is_true = camp.pillar != "EXACT_DUPLICATE" and has_differentiator
             if not is_true:
                 codes.append("DUMB_DUPLICATION")
@@ -684,13 +694,13 @@ class Chapter7BudgetScalingAuditor:
                 issues.append(
                     f"[7.2] Campaign {camp.campaign_id}: Dumb Duplication detected (must diversify Offer/Bundle, Bestseller/DPA, Geo, or Bid Strategy)."
                 )
-            else:
-                valid_horizontal_count += 1
 
             cannibalizing = (
                 camp.auction_overlap_pct >= _CANNIBALIZATION_PCT
                 or camp.legacy_campaign_revenue_drop_pct >= _CANNIBALIZATION_PCT
             )
+            if is_true and not cannibalizing:
+                valid_horizontal_count += 1
             if cannibalizing:
                 codes.append("HORIZONTAL_SELF_CANNIBALIZATION")
                 issues.append(
@@ -785,23 +795,22 @@ class Chapter7BudgetScalingAuditor:
                         f"(Blended ROAS {after_roas} masks diminishing returns). Further vertical scaling 100% FORBIDDEN."
                     )
 
-                if p.break_even_cpa is not None:
-                    if inc_conv <= 0:
-                        saturation_hit = True
-                        scaling_forbidden = True
-                        if p.campaign_or_account_id not in saturated_ids:
-                            saturated_ids.append(p.campaign_or_account_id)
-                        issues.append(
-                            f"[7.3] {p.campaign_or_account_id}: incremental spend {inc_spend} produced {inc_conv} incremental conversions (infinite Marginal CPA)."
-                        )
-                    elif marginal_cpa is not None and marginal_cpa > p.break_even_cpa:
-                        saturation_hit = True
-                        scaling_forbidden = True
-                        if p.campaign_or_account_id not in saturated_ids:
-                            saturated_ids.append(p.campaign_or_account_id)
-                        issues.append(
-                            f"[7.3] {p.campaign_or_account_id}: Marginal CPA {marginal_cpa} > Break-Even CPA {p.break_even_cpa}; halt scaling."
-                        )
+                if inc_conv <= 0:
+                    saturation_hit = True
+                    scaling_forbidden = True
+                    if p.campaign_or_account_id not in saturated_ids:
+                        saturated_ids.append(p.campaign_or_account_id)
+                    issues.append(
+                        f"[7.3] {p.campaign_or_account_id}: incremental spend {inc_spend} produced {inc_conv} incremental conversions (infinite Marginal CPA)."
+                    )
+                elif p.break_even_cpa is not None and marginal_cpa is not None and marginal_cpa > p.break_even_cpa:
+                    saturation_hit = True
+                    scaling_forbidden = True
+                    if p.campaign_or_account_id not in saturated_ids:
+                        saturated_ids.append(p.campaign_or_account_id)
+                    issues.append(
+                        f"[7.3] {p.campaign_or_account_id}: Marginal CPA {marginal_cpa} > Break-Even CPA {p.break_even_cpa}; halt scaling."
+                    )
 
                 rec = (
                     "STOP vertical scaling immediately (Marginal Return < Break-Even); pivot to Horizontal Scaling (7.2) or new creative angles."
@@ -857,27 +866,31 @@ class Chapter7BudgetScalingAuditor:
                     issues.append(
                         f"[7.4] Campaign {camp.campaign_id}: {camp.permanent_adset_spend_limits_count} permanent ad set spend limit(s) throttle CBO liquidity."
                     )
-                if camp.starved_new_adset_present:
-                    if camp.temp_min_spend_pct is None or camp.temp_min_spend_pct == _ZERO:
-                        warnings.append(
-                            f"[7.4] Campaign {camp.campaign_id}: starved new ad set in CBO — apply temporary 15% Daily Minimum for 3 days."
-                        )
-                    elif camp.temp_min_spend_pct > _MAX_TEMP_MIN_SPEND_PCT:
-                        warnings.append(
-                            f"[7.4] Campaign {camp.campaign_id}: temporary daily minimum {camp.temp_min_spend_pct}% > 15%-25%; avoid starving top performers."
-                        )
-                    if camp.temp_min_spend_days > 3:
-                        codes.append("TEMP_MIN_SPEND_EXCEEDED_3_DAYS")
-                        issues.append(
-                            f"[7.4] Campaign {camp.campaign_id}: temporary CBO ad set min spend active for {camp.temp_min_spend_days}d (> 3d limit; remove to restore liquidity)."
-                        )
+                if camp.starved_new_adset_present and (camp.temp_min_spend_pct is None or camp.temp_min_spend_pct == _ZERO):
+                    warnings.append(
+                        f"[7.4] Campaign {camp.campaign_id}: starved new ad set in CBO — apply temporary 15% Daily Minimum for 3 days."
+                    )
+                if camp.temp_min_spend_pct is not None and camp.temp_min_spend_pct > _MAX_TEMP_MIN_SPEND_PCT:
+                    warnings.append(
+                        f"[7.4] Campaign {camp.campaign_id}: temporary daily minimum {camp.temp_min_spend_pct}% > 15%-25%; avoid starving top performers."
+                    )
+                if camp.temp_min_spend_days > 3:
+                    codes.append("TEMP_MIN_SPEND_EXCEEDED_3_DAYS")
+                    issues.append(
+                        f"[7.4] Campaign {camp.campaign_id}: temporary CBO ad set min spend active for {camp.temp_min_spend_days}d (> 3d limit; remove to restore liquidity)."
+                    )
 
                 if camp.evaluated_by_single_low_spend_adset:
+                    has_target = camp.target_roas is not None or camp.target_cpa is not None
                     roas_ok = camp.target_roas is None or camp.campaign_roas >= camp.target_roas
                     cpa_ok = camp.target_cpa is None or (camp.campaign_cpa is not None and camp.campaign_cpa <= camp.target_cpa)
-                    if roas_ok and cpa_ok:
+                    if has_target and roas_ok and cpa_ok and camp.campaign_roas > _ZERO:
                         warnings.append(
                             f"[7.4] Campaign {camp.campaign_id}: The Breakdown Effect — campaign-level ROAS/CPA meets target; do not judge CBO by one low-spend ad set."
+                        )
+                    else:
+                        warnings.append(
+                            f"[7.4] Campaign {camp.campaign_id}: The Breakdown Effect — do not judge CBO by one low-spend ad set alone; verify campaign-level ROAS/CPA against target."
                         )
 
             compliant = len(codes) == 0
@@ -953,6 +966,8 @@ class Chapter7BudgetScalingAuditor:
                 f"Mobile PageSpeed load {inp.mobile_pagespeed_load_seconds}s >= 3.00s limit (conversion collapse risk)."
             )
         if g2_issues:
+            if inp.inventory_days_available <= _ZERO:
+                scaling_blocked = True
             issues.extend(f"[7.5 Gate 2 Inventory/Speed] {m}" for m in g2_issues)
         gates.append(
             PreScalingGateResult(
@@ -967,6 +982,8 @@ class Chapter7BudgetScalingAuditor:
         # Gate 3: Creative Backlog
         g3_issues: list[str] = []
         if inp.ready_tested_creatives_count < 3:
+            if inp.ready_tested_creatives_count == 0:
+                scaling_blocked = True
             g3_issues.append(
                 f"Only {inp.ready_tested_creatives_count} tested backup creative(s) ready (minimum 3-5 required)."
             )
@@ -1043,13 +1060,15 @@ class Chapter7BudgetScalingAuditor:
         if (
             inp.post_scale_hours >= 48
             and inp.current_cpa is not None
-            and inp.break_even_cpa is not None
-            and inp.current_cpa > inp.break_even_cpa
+            and (
+                inp.current_cpa == _ZERO
+                or (inp.break_even_cpa is not None and inp.current_cpa > inp.break_even_cpa)
+            )
         ):
             pullback_required = True
             scaling_blocked = True
             issues.append(
-                f"[7.5 Pullback Required] CPA {inp.current_cpa} > Break-Even CPA {inp.break_even_cpa} for {inp.post_scale_hours}h (>= 48h) — "
+                f"[7.5 Pullback Required] CPA {inp.current_cpa} (0 conversions or > Break-Even {inp.break_even_cpa}) for {inp.post_scale_hours}h (>= 48h) — "
                 "do NOT turn off campaign; pull back at 00:01 AM to previous stable budget, hold 2 days, and add new creatives."
             )
 

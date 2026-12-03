@@ -565,9 +565,14 @@ class MetaAdsUiNavigator:
             if loc is not None:
                 box = await loc.bounding_box()
                 if box and box["width"] >= 20.0 and box["height"] >= 20.0:
+                    if hasattr(loc, "scroll_into_view_if_needed"):
+                        await loc.scroll_into_view_if_needed(timeout=3000)
+                        box = await loc.bounding_box() or box
+                    cx, cy = self._human_box_point(box)
                     await self._mgr._async_click(
                         session_id,
-                        selector=sel,
+                        x=cx,
+                        y=cy,
                         label="CLICK: Toolbar Breakdown",
                         timeout_ms=min(timeout_ms, 8000),
                     )

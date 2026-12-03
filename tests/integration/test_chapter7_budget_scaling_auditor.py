@@ -532,3 +532,140 @@ def test_chapter7_review_bug_fixes_asl_zero_cpa_zero_cooldown_and_etl() -> None:
     )
     assert orders == 7
     assert rev == Decimal("350.50")
+
+
+def test_chapter7_live_lab_edge_case_regressions() -> None:
+    """Permanent regressions for Chapter 7 Gate C & hard-probe edge cases."""
+    auditor = Chapter7BudgetScalingAuditor()
+
+    # 1. 7.1 DRAFT status excluded as inactive
+    v_rep = auditor.audit_vertical_scaling(
+        VerticalScalingAuditInput(
+            campaigns=[
+                VerticalScalingCampaignInput(
+                    campaign_id="c_draft",
+                    effective_status="DRAFT",
+                    previous_daily_budget=Decimal("100.00"),
+                    new_daily_budget=Decimal("400.00"),
+                )
+            ]
+        )
+    )
+    assert v_rep.passed is True
+    assert v_rep.findings[0].scaling_mode == "EXCLUDED_INACTIVE"
+
+    # 2. 7.2 Strict pillar-to-flag match & cannibalizing campaign excluded from valid count
+    h_geo = auditor.audit_horizontal_scaling(
+        HorizontalScalingInput(
+            main_campaign_at_vertical_ceiling=True,
+            campaigns=[
+                HorizontalScalingCampaignInput(
+                    campaign_id="h_geo",
+                    pillar="NEW_GEO",
+                    distinct_geo=False,
+                    distinct_offer_or_landing_page=True,
+                    days_running=7,
+                    account_spend_before=Decimal("500.00"),
+                    account_spend_after=Decimal("700.00"),
+                    account_revenue_before=Decimal("1500.00"),
+                    account_revenue_after=Decimal("2200.00"),
+                    auction_overlap_pct=Decimal("5.00"),
+                )
+            ],
+        )
+    )
+    assert h_geo.passed is False
+    assert "DUMB_DUPLICATION" in h_geo.findings[0].codes
+
+    h_cannib = auditor.audit_horizontal_scaling(
+        HorizontalScalingInput(
+            main_campaign_at_vertical_ceiling=True,
+            single_hero_sku_revenue_share_pct=Decimal("80.00"),
+            campaigns=[
+                HorizontalScalingCampaignInput(
+                    campaign_id="h_cannib",
+                    pillar="NEW_OFFER_BUNDLE",
+                    distinct_offer_or_landing_page=True,
+                    days_running=7,
+                    account_spend_before=Decimal("500.00"),
+                    account_spend_after=Decimal("700.00"),
+                    account_revenue_before=Decimal("1500.00"),
+                    account_revenue_after=Decimal("2200.00"),
+                    legacy_campaign_revenue_drop_pct=Decimal("25.00"),
+                    auction_overlap_pct=Decimal("25.00"),
+                )
+            ],
+        )
+    )
+    assert h_cannib.passed is False
+    assert any("0 True Horizontal expansion pillars" in iss for iss in h_cannib.issues)
+
+    # 3. 7.3 Zero incremental conversions flagged even when break_even_cpa is None
+    m_inf = auditor.audit_marginal_saturation(
+        MarginalSaturationInput(
+            periods=[
+                MarginalSaturationPeriodInput(
+                    campaign_or_account_id="c_inf",
+                    baseline_spend=Decimal("500.00"),
+                    scaled_spend=Decimal("700.00"),
+                    baseline_revenue=Decimal("1500.00"),
+                    scaled_revenue=Decimal("1500.00"),
+                    baseline_conversions=30,
+                    scaled_conversions=30,
+                    break_even_roas=Decimal("2.00"),
+                    break_even_cpa=None,
+                    days_since_scale=7,
+                )
+            ]
+        )
+    )
+    assert m_inf.passed is False
+    assert any("infinite Marginal CPA" in iss for iss in m_inf.issues)
+
+    # 4. 7.4 temp_min_spend_pct > 25% warned without starved flag; zero-ROAS breakdown avoids false 'meets target'
+    cbo_rep = auditor.audit_cbo_abo_strategy(
+        CboAboStrategyInput(
+            campaigns=[
+                CboAboCampaignInput(
+                    campaign_id="c_t40",
+                    role="MAIN_SCALE",
+                    budget_optimization="CBO",
+                    starved_new_adset_present=False,
+                    temp_min_spend_pct=Decimal("40.00"),
+                    temp_min_spend_days=2,
+                ),
+                CboAboCampaignInput(
+                    campaign_id="c_bd0",
+                    role="ASC",
+                    budget_optimization="CBO",
+                    campaign_roas=Decimal("0.00"),
+                    target_roas=None,
+                    target_cpa=None,
+                    evaluated_by_single_low_spend_adset=True,
+                ),
+            ]
+        )
+    )
+    assert any("40.00% > 15%-25%" in w for w in cbo_rep.warnings)
+    assert not any("campaign-level ROAS/CPA meets target" in w for w in cbo_rep.warnings)
+
+    # 5. 7.5 Total stockout (0d), 0 backup creatives, and 48h 0-conversion pullback all block & trigger
+    dz_stockout = auditor.audit_danger_zone(
+        PreScalingDangerZoneInput(
+            planned_scale_increase_pct=Decimal("20.00"),
+            asl_limit=Decimal("10000.00"),
+            asl_spent=Decimal("1000.00"),
+            planned_30d_spend=Decimal("3000.00"),
+            inventory_days_available=Decimal("0"),
+            mobile_pagespeed_load_seconds=Decimal("1.90"),
+            ready_tested_creatives_count=0,
+            purchase_emq_score=Decimal("8.50"),
+            stop_loss_rule_configured=True,
+            post_scale_hours=48,
+            current_cpa=Decimal("0.00"),
+            break_even_cpa=Decimal("30.00"),
+        )
+    )
+    assert dz_stockout.passed is False
+    assert dz_stockout.scaling_blocked is True
+    assert dz_stockout.pullback_required is True
