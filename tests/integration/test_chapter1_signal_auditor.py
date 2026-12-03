@@ -423,3 +423,80 @@ def test_chapter1_live_v27_capi_verifier_retries_and_dedup() -> None:
 
     second = verifier.send_and_verify(payload, browser_event_ids=["sh_purchase_999"], test_event_code="TEST62789")
     assert second.deduplicated_ok is False
+
+
+def test_chapter1_review_edge_cases_4xx_pagination_nan_and_hex_digits() -> None:
+    import httpx
+    import pytest
+    from cortexa.session.chapter1_live_clients import (
+        CapiEventPayload,
+        ExternalApiError,
+        GtmApiV2Client,
+        LiveV27CapiVerifier,
+    )
+    from cortexa.session.chapter1_signal_auditor import Chapter1SignalAuditor
+
+    auditor = Chapter1SignalAuditor()
+    # All-digit 64-char SHA-256 hex must not false-positive as raw_phone_detected
+    res_hex = auditor.audit_user_data_payload({"ph": "0" * 64})
+    assert res_hex.valid is True
+
+    # Decimal NaN / Infinity must be rejected
+    for bad_val in (Decimal("NaN"), Decimal("Infinity")):
+        ok_bad, _, _ = auditor.audit_custom_data(
+            {
+                "currency": "USD",
+                "value": bad_val,
+                "content_type": "product",
+                "contents": [{"id": "sku_1", "quantity": 1}],
+            }
+        )
+        assert ok_bad is False
+
+    # GTM API v2 pagination via nextPageToken
+    def gtm_paginated_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/tags"):
+            token = request.url.params.get("pageToken")
+            if token is None:
+                return httpx.Response(200, json={"tag": [{"tagId": "1"}], "nextPageToken": "p2"})
+            return httpx.Response(200, json={"tag": [{"tagId": "2"}]})
+        return httpx.Response(200, json={"trigger": []})
+
+    gtm = GtmApiV2Client(
+        access_token="tok",
+        client=httpx.Client(
+            base_url="https://tagmanager.googleapis.com/tagmanager/v2",
+            transport=httpx.MockTransport(gtm_paginated_handler),
+        ),
+    )
+    snap = gtm.audit_container_workspace("a", "c", "w")
+    assert [t["tagId"] for t in snap.tags] == ["1", "2"]
+
+    # 400 Bad Request must NOT retry
+    calls = {"n": 0}
+
+    def bad_req_handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(400, text="bad payload")
+
+    verifier = LiveV27CapiVerifier(
+        pixel_id="1174315501626270",
+        access_token="EAATest",
+        max_retries=3,
+        client=httpx.Client(
+            base_url="https://graph.facebook.com/v27.0",
+            transport=httpx.MockTransport(bad_req_handler),
+        ),
+        sleep_fn=lambda _: None,
+    )
+    payload = CapiEventPayload(
+        event_name="Purchase",
+        event_time=1700000000,
+        event_id="sh_purchase_400",
+        action_source="website",
+        user_data={"em": "a" * 64},
+    )
+    with pytest.raises(ExternalApiError) as exc_info:
+        verifier.send_and_verify(payload)
+    assert exc_info.value.status_code == 400
+    assert calls["n"] == 1

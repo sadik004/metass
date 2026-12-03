@@ -208,6 +208,9 @@ def audit_user_data_payload(user_data: Mapping[str, Any]) -> UserDataAuditResult
                 )
                 continue
 
+            if key in HASHED_USER_DATA_FIELDS and SHA256_HEX_RE.match(item):
+                continue
+
             pii_reasons = _contains_raw_pii(item)
             if pii_reasons:
                 findings.append(

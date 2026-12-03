@@ -94,17 +94,28 @@ class GtmApiV2Client:
             raise ExternalApiError(f"Expected JSON object from GTM API {path}.")
         return data
 
+    def _list_paginated(self, path: str, item_key: str) -> list[dict[str, Any]]:
+        collected: list[dict[str, Any]] = []
+        page_token: str | None = None
+        while True:
+            params = {"pageToken": page_token} if page_token else None
+            payload = self._get_json(path, params=params)
+            items = payload.get(item_key, [])
+            if isinstance(items, list):
+                collected.extend(items)
+            next_token = payload.get("nextPageToken")
+            if not isinstance(next_token, str) or not next_token.strip():
+                break
+            page_token = next_token.strip()
+        return collected
+
     def list_tags(self, account_id: str, container_id: str, workspace_id: str) -> list[dict[str, Any]]:
         parent = f"/accounts/{account_id}/containers/{container_id}/workspaces/{workspace_id}/tags"
-        payload = self._get_json(parent)
-        tags = payload.get("tag", [])
-        return list(tags) if isinstance(tags, list) else []
+        return self._list_paginated(parent, "tag")
 
     def list_triggers(self, account_id: str, container_id: str, workspace_id: str) -> list[dict[str, Any]]:
         parent = f"/accounts/{account_id}/containers/{container_id}/workspaces/{workspace_id}/triggers"
-        payload = self._get_json(parent)
-        triggers = payload.get("trigger", [])
-        return list(triggers) if isinstance(triggers, list) else []
+        return self._list_paginated(parent, "trigger")
 
     def audit_container_workspace(
         self,
@@ -289,7 +300,7 @@ class LiveV27CapiVerifier:
         self._max_retries = max_retries
         self._backoff_base = backoff_base_seconds
         self._timeout = float(timeout_seconds)
-        self._seen_event_ids: set[str] = set()
+        self._seen_event_keys: set[tuple[str, str]] = set()
         self._sleep_fn = sleep_fn
         self._client = client or httpx.Client(base_url=META_GRAPH_V27_BASE, timeout=self._timeout)
 
@@ -335,8 +346,9 @@ class LiveV27CapiVerifier:
                     raise ExternalApiError("CAPI v27.0 response was not a JSON object.")
 
                 accepted = int(data.get("events_received", 0))
-                already_seen = event.event_id in self._seen_event_ids
-                self._seen_event_ids.add(event.event_id)
+                event_key = (event.event_name.lower(), event.event_id)
+                already_seen = event_key in self._seen_event_keys
+                self._seen_event_keys.add(event_key)
 
                 paired_with_browser = (not browser_event_ids) or (event.event_id in set(browser_event_ids))
                 deduplicated_ok = accepted >= 1 and paired_with_browser and not already_seen
@@ -349,6 +361,12 @@ class LiveV27CapiVerifier:
                     deduplicated_ok=deduplicated_ok,
                     graph_response=data,
                 )
+            except httpx.HTTPStatusError as exc:
+                raise ExternalApiError(
+                    f"Non-retryable CAPI v27.0 status {exc.response.status_code}.",
+                    status_code=exc.response.status_code,
+                    payload=exc.response.text,
+                ) from exc
             except ExternalApiError as exc:
                 last_error = exc
             except httpx.HTTPError as exc:
