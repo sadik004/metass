@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 import logging
+import os
 import random
 from typing import Any, Literal, Protocol
 
@@ -1185,3 +1186,67 @@ class MetaAdsUiNavigator:
                 logger.warning("Failed to close Edit drawer cleanly: %s", close_exc)
 
         return report
+
+    async def discard_drafts(self, session_id: str) -> dict[str, Any]:
+        """Safely discard unpublished Ads Manager drafts via human-like UI clicks.
+
+        Returns {"discarded": False, "reason": "no_drafts_button"} when no drafts
+        button is visible, or {"discarded": True, "confirmed": bool} after clicking.
+        """
+        page = self._page(session_id)
+        session = self._mgr._sessions.get(session_id)
+        btn_rect = await self._mgr._find_visible_rect(
+            page,
+            'button, [role="button"]',
+            "Discard drafts",
+            exact=True,
+        )
+        if btn_rect is None:
+            return {"discarded": False, "reason": "no_drafts_button"}
+
+        rng = getattr(self, "_rng", None) or random.Random(int.from_bytes(os.urandom(16), "big"))
+
+        async def _click_rect(rect: dict[str, float], label: str) -> None:
+            tx = rect["x"] + rect["width"] * rng.uniform(0.35, 0.65)
+            ty = rect["y"] + rect["height"] * rng.uniform(0.35, 0.65)
+            await self._mgr._ensure_visual_cursor(page)
+            if session is not None:
+                await self._mgr._human_bezier_move(
+                    page, session, tx, ty, target_width_px=float(rect["width"])
+                )
+                session.mouse_pos = (tx, ty)
+            else:
+                await page.mouse.move(tx, ty)
+            await self._mgr._visual_cursor_badge(page, tx, ty, label, "#e11d48")
+            await asyncio.sleep(rng.uniform(0.11, 0.24))
+            await page.mouse.down()
+            await asyncio.sleep(rng.uniform(0.055, 0.125))
+            await page.mouse.up()
+
+        await _click_rect(btn_rect, "Discard drafts")
+        await asyncio.sleep(rng.uniform(0.75, 1.25))
+
+        confirm_rect = await self._mgr._find_visible_rect(
+            page,
+            'button, [role="button"]',
+            "Discard",
+            exact=True,
+            in_dialog=True,
+            pick_last=True,
+        )
+        if confirm_rect is None:
+            confirm_rect = await self._mgr._find_visible_rect(
+                page,
+                'button, [role="button"]',
+                "Discard drafts",
+                exact=True,
+                in_dialog=True,
+                pick_last=True,
+            )
+
+        if confirm_rect is None:
+            return {"discarded": True, "confirmed": False}
+
+        await _click_rect(confirm_rect, "Confirm Discard")
+        await asyncio.sleep(rng.uniform(0.95, 1.45))
+        return {"discarded": True, "confirmed": True}
