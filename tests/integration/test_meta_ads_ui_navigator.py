@@ -217,3 +217,32 @@ def test_meta_ads_ui_navigator_v2_session_ad_panel_popover_and_drawer_audit() ->
         assert mgr.closed_sessions == ["meta_v2"]
 
     asyncio.run(_run())
+
+
+def test_ch13_velocity_breaker_adsets_alias_and_ambiguity_guard() -> None:
+    from decimal import Decimal
+    import pytest
+    from pydantic import ValidationError
+    from cortexa.session.chapter13_automation_velocity_guardrail_auditor import (
+        AdSetVelocityTelemetry,
+        Chapter13AutomationVelocityAuditor,
+        VelocityBreakerInput,
+    )
+
+    adset = AdSetVelocityTelemetry(
+        adset_id="adset_alias_sitedown",
+        today_spend_usd=Decimal("55.00"),
+        today_link_clicks=42,
+        today_landing_page_views=1,
+    )
+    # Alias ad_sets= must populate adsets cleanly and keep JSON key "adsets"
+    inp = VelocityBreakerInput(ad_sets=(adset,))
+    assert len(inp.adsets) == 1
+    assert "adsets" in inp.model_dump()
+    report = Chapter13AutomationVelocityAuditor().audit_velocity_breakers(inp)
+    assert report.site_down_triggered_adsets == ("adset_alias_sitedown",)
+
+    # Simultaneous adsets + ad_sets must raise ValidationError
+    with pytest.raises(ValidationError):
+        VelocityBreakerInput(adsets=(adset,), ad_sets=(adset,))
+

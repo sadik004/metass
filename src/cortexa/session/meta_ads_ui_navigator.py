@@ -1250,3 +1250,164 @@ class MetaAdsUiNavigator:
         await _click_rect(confirm_rect, "Confirm Discard")
         await asyncio.sleep(rng.uniform(0.95, 1.45))
         return {"discarded": True, "confirmed": True}
+
+    async def open_all_tools_item(
+        self,
+        session_id: str,
+        item_text: str,
+        *,
+        max_scrolls: int = 6,
+    ) -> dict[str, Any]:
+        """Open 'All tools', scroll inner overlay to safe viewport band, verify unoccluded, and click."""
+        page = self._page(session_id)
+        session = self._mgr._sessions.get(session_id)
+
+        overlay_open = await page.evaluate(
+            """() => !!Array.from(document.querySelectorAll('a, div, span')).find(
+                e => {
+                    const r = e.getBoundingClientRect();
+                    return (e.innerText || '').trim() === 'Meta Business Suite' && r.width > 0 && r.height > 0 && r.x >= 280 && r.y >= 0;
+                }
+            )"""
+        )
+        if not overlay_open:
+            await self.navigate_left_nav(session_id, "All tools")
+            await asyncio.sleep(0.9)
+
+        target_rect: dict[str, Any] | None = None
+        last_probe: dict[str, Any] = {}
+        for attempt in range(max_scrolls + 1):
+            probe = await page.evaluate(
+                """(txt) => {
+                    const vh = window.innerHeight || 720;
+                    const maxY = Math.min(560, vh - 120);
+                    const matches = Array.from(document.querySelectorAll('a, [role="link"], [role="button"], div, span'))
+                        .filter(el => {
+                            const r = el.getBoundingClientRect();
+                            return r.width > 0 && r.height > 0 && r.x >= 280
+                                && (el.innerText || '').replace(/\\u200b/g, '').trim().toLowerCase() === txt.toLowerCase();
+                        });
+                    if (!matches.length) return {found: false};
+                    const el = matches[matches.length - 1];
+                    const r = el.getBoundingClientRect();
+                    const inBand = r.y >= 120 && r.y <= maxY;
+                    if (inBand) {
+                        const cx = r.x + r.width / 2.0;
+                        const cy = r.y + r.height / 2.0;
+                        const hit = document.elementFromPoint(cx, cy);
+                        const box = el.closest('a, [role="link"], [role="button"], [role="menuitem"], [tabindex="0"]') || el.parentElement || el;
+                        const unoccluded = !!hit && (
+                            hit === el || el.contains(hit) || hit.contains(el) || box.contains(hit)
+                            || matches.some(m => {
+                                const mr = m.getBoundingClientRect();
+                                return Math.abs(mr.y - r.y) < 30 && (m.contains(hit) || hit.contains(m));
+                            })
+                        );
+                        return {found: true, inBand: true, unoccluded, hitTag: hit ? hit.tagName : null, boxTag: box.tagName, rect: {x: r.x, y: r.y, width: r.width, height: r.height}};
+                    }
+                    // Scroll inner All tools container with behavior: 'instant'
+                    let scrolled = false;
+                    let scroller = el.parentElement;
+                    while (scroller && scroller !== document.body) {
+                        const st = window.getComputedStyle(scroller);
+                        if ((st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')
+                            && scroller.scrollHeight > scroller.clientHeight) {
+                            scroller.scrollBy({top: r.y - 240, behavior: 'instant'});
+                            scrolled = true;
+                            break;
+                        }
+                        scroller = scroller.parentElement;
+                    }
+                    if (!scrolled) {
+                        el.scrollIntoView({block: 'center', behavior: 'instant'});
+                    }
+                    return {found: true, inBand: false, y: r.y};
+                }""",
+                item_text,
+            )
+            last_probe = probe
+            if probe.get("found") and probe.get("inBand") and probe.get("unoccluded"):
+                target_rect = probe["rect"]
+                break
+            if attempt < max_scrolls:
+                if not probe.get("found"):
+                    await page.mouse.move(650, 340)
+                    await page.mouse.wheel(0, 360)
+                elif probe.get("y") is not None:
+                    await page.mouse.move(650, 340)
+                    await page.mouse.wheel(0, int(float(probe["y"]) - 240))
+            await asyncio.sleep(0.35)
+
+        if target_rect is None:
+            raise TimeoutError(
+                f"All tools item '{item_text}' not found in unoccluded viewport band after {max_scrolls} scrolls (last_probe={last_probe})."
+            )
+
+        tx = target_rect["x"] + target_rect["width"] / 2.0
+        ty = target_rect["y"] + target_rect["height"] / 2.0
+        await self._mgr._ensure_visual_cursor(page)
+        if session is not None:
+            await self._mgr._human_bezier_move(
+                page, session, tx, ty, target_width_px=float(target_rect["width"])
+            )
+            session.mouse_pos = (tx, ty)
+        else:
+            await page.mouse.move(tx, ty)
+        await self._mgr._visual_cursor_badge(page, tx, ty, item_text, "#e11d48")
+        await asyncio.sleep(0.2)
+        await page.mouse.click(tx, ty)
+        await asyncio.sleep(1.5)
+        return {"ok": True, "item_text": item_text, "url": page.url}
+
+    async def navigate_rules_tab(
+        self,
+        session_id: str,
+        tab: Literal["management", "activity"] = "activity",
+    ) -> dict[str, Any]:
+        """Hover-expand the collapsed Automated Rules left rail and click 'Automated rules' or 'Activity'."""
+        page = self._page(session_id)
+        session = self._mgr._sessions.get(session_id)
+        target_label = "Activity" if tab == "activity" else "Automated rules"
+
+        await self._mgr._async_hover(
+            session_id,
+            x=24.0,
+            y=140.0,
+            dwell_range_s=(0.45, 0.75),
+            label=f"HOVER: Rules rail -> {target_label}",
+            timeout_ms=10000,
+        )
+        await asyncio.sleep(0.5)
+
+        rect = await page.evaluate(
+            """(lbl) => {
+                const els = Array.from(document.querySelectorAll('div, a, span, [role="button"]'))
+                    .filter(e => {
+                        const r = e.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0 || r.x > 260) return false;
+                        const t = (e.innerText || e.getAttribute('aria-label') || '').replace(/\\u200b/g, '').trim();
+                        return t.toLowerCase() === lbl.toLowerCase();
+                    });
+                if (!els.length) return null;
+                const el = els[els.length - 1];
+                const r = el.getBoundingClientRect();
+                return {x: r.x, y: r.y, width: r.width, height: r.height};
+            }""",
+            target_label,
+        )
+        if rect is None:
+            raise TimeoutError(f"Rules sub-rail tab '{target_label}' not found after left-rail hover.")
+
+        tx = rect["x"] + rect["width"] / 2.0
+        ty = rect["y"] + rect["height"] / 2.0
+        await self._mgr._ensure_visual_cursor(page)
+        if session is not None:
+            await self._mgr._human_bezier_move(page, session, tx, ty, target_width_px=float(rect["width"]))
+            session.mouse_pos = (tx, ty)
+        else:
+            await page.mouse.move(tx, ty)
+        await self._mgr._visual_cursor_badge(page, tx, ty, target_label, "#e11d48")
+        await asyncio.sleep(0.2)
+        await page.mouse.click(tx, ty)
+        await asyncio.sleep(2.0)
+        return {"ok": True, "tab": tab, "label": target_label, "url": page.url}

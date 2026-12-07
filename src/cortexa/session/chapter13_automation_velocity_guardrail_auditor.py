@@ -25,9 +25,9 @@ Strict engineering invariants:
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 _ZERO = Decimal("0")
@@ -301,8 +301,18 @@ class VelocityBreakerInput(BaseModel):
     account_spending_limit_configured: bool = True
     slack_email_alert_configured: bool = True
     dummy_alert_tested: bool = True
-    adsets: Tuple[AdSetVelocityTelemetry, ...] = ()
+    adsets: Tuple[AdSetVelocityTelemetry, ...] = Field(
+        default=(),
+        validation_alias=AliasChoices("adsets", "ad_sets"),
+    )
     campaigns: Tuple[CampaignTypoTelemetry, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_ambiguous_adsets_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "adsets" in data and "ad_sets" in data:
+            raise ValueError("Provide either 'adsets' or 'ad_sets', not both.")
+        return data
 
 
 class VelocityBreakerReport(BaseModel):
