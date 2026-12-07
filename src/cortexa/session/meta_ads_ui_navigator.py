@@ -499,6 +499,14 @@ class MetaAdsUiNavigator:
         """Hover-expand Meta's collapsed left sidebar rail via Bezier, verify unoccluded, then click."""
         page = self._page(session_id)
 
+        # Enter from x=100 -> rail_x so collapsed sidebar crosses mouseenter even after lazy hydration
+        if hasattr(page, "mouse"):
+            try:
+                await page.mouse.move(100.0, rail_y)
+                await page.mouse.move(rail_x, rail_y, steps=10)
+            except Exception:
+                pass
+
         await self._mgr._async_hover(
             session_id,
             x=rail_x,
@@ -516,6 +524,8 @@ class MetaAdsUiNavigator:
         )
         deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0)
         ready_selector: str | None = None
+        ready_coords: tuple[float, float] | None = None
+        last_sweep = 0.0
 
         while asyncio.get_running_loop().time() < deadline:
             for sel in candidates:
@@ -533,14 +543,23 @@ class MetaAdsUiNavigator:
                     check = await self._mgr._verify_unoccluded_target(
                         cand, cx, cy, min_width=min_width, min_height=14.0
                     )
-                    if check.get("ok"):
+                    if check.get("ok") or check.get("unoccluded"):
                         ready_selector = sel
+                        ready_coords = (cx, cy)
                         break
                 if ready_selector is not None:
                     break
             if ready_selector is not None:
                 break
-            await asyncio.sleep(0.18)
+            now = asyncio.get_running_loop().time()
+            if hasattr(page, "mouse") and (now - last_sweep) >= 1.2:
+                last_sweep = now
+                try:
+                    await page.mouse.move(100.0, rail_y)
+                    await page.mouse.move(rail_x, rail_y, steps=8)
+                except Exception:
+                    pass
+            await asyncio.sleep(0.25)
 
         used_all_tools = False
         if ready_selector is None:
@@ -618,6 +637,14 @@ class MetaAdsUiNavigator:
                 session_id,
                 x=cx,
                 y=cy,
+                label=f"NAV: {item_text}",
+                timeout_ms=timeout_ms,
+            )
+        elif ready_coords is not None:
+            await self._mgr._async_click(
+                session_id,
+                x=ready_coords[0],
+                y=ready_coords[1],
                 label=f"NAV: {item_text}",
                 timeout_ms=timeout_ms,
             )

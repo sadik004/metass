@@ -473,3 +473,50 @@ def test_ch18_commerce_manager_catalog_readback() -> None:
     assert "1444349352681582" in res["commerce_account_ids"]
     assert res["catalogs"] == [{"name": "kola", "catalog_id": "561949692005977"}]
 
+
+def test_left_nav_sweep_and_ready_coords_click() -> None:
+    class _NavMouse:
+        def __init__(self) -> None:
+            self.moves: list[tuple[float, float]] = []
+
+        async def move(self, x: float, y: float, steps: int = 1) -> None:
+            self.moves.append((x, y))
+
+    class _NavLoc(_StubLocator):
+        def __init__(self, visible: bool, bbox: dict[str, float]) -> None:
+            super().__init__(visible=visible, bbox=bbox)
+
+    class _NavPage(_StubPage):
+        def __init__(self) -> None:
+            super().__init__(set(), set())
+            self.mouse = _NavMouse()
+
+        def locator(self, selector: str) -> _StubLocator:
+            if "Advertising settings" in selector and selector.startswith("a:"):
+                return _NavLoc(True, {"x": 48.0, "y": 326.0, "width": 148.0, "height": 20.0})
+            return _NavLoc(False, {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0})
+
+    class _NavMgr(_StubManager):
+        def __init__(self, pg: _NavPage) -> None:
+            super().__init__(pg)
+            self.clicks: list[dict[str, Any]] = []
+
+        async def _async_hover(self, _sid: str, **_kw: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def _verify_unoccluded_target(self, _cand: Any, cx: float, cy: float, **_kw: Any) -> dict[str, Any]:
+            return {"ok": True, "x": cx, "y": cy}
+
+        async def _async_click(self, _sid: str, **kw: Any) -> dict[str, Any]:
+            self.clicks.append(kw)
+            return {"ok": True}
+
+    pg = _NavPage()
+    mgr = _NavMgr(pg)
+    nav = MetaAdsUiNavigator(mgr)
+    res = asyncio.run(nav.navigate_left_nav("meta_nav", "Advertising settings"))
+    assert res["ok"] is True
+    assert res["expanded_via_hover"] is True
+    assert len(pg.mouse.moves) >= 2
+    assert mgr.clicks and mgr.clicks[0]["x"] == 122.0 and mgr.clicks[0]["y"] == 336.0
+
