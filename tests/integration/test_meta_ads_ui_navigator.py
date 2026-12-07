@@ -246,3 +246,22 @@ def test_ch13_velocity_breaker_adsets_alias_and_ambiguity_guard() -> None:
     with pytest.raises(ValidationError):
         VelocityBreakerInput(adsets=(adset,), ad_sets=(adset,))
 
+
+def test_ch14_personal_ad_account_outside_bm_blocks_scaling() -> None:
+    from cortexa.session.chapter14_annual_growth_blueprint_auditor import (
+        Chapter14AnnualGrowthBlueprintAuditor,
+        Chapter14AnnualGrowthBlueprintInput,
+        ClientScalingInput,
+    )
+
+    auditor = Chapter14AnnualGrowthBlueprintAuditor()
+    report = auditor.run_audit(
+        Chapter14AnnualGrowthBlueprintInput(
+            ad_account_id="act_315927032853094",
+            client_scaling=ClientScalingInput(ad_account_inside_client_bm=False),
+        )
+    )
+    assert report.overall_passed is False
+    assert report.scaling_blocked is True
+    assert any("CLIENT_PERSONAL_AD_ACCOUNT_OUTSIDE_BM" in f for f in report.priority_fix_plan)
+

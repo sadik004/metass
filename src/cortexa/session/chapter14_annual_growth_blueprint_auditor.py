@@ -79,6 +79,7 @@ _CLIENT_BLOCK_CODES = frozenset(
     {
         "CLIENT_ASSET_OWNERSHIP_VIOLATION",
         "CLIENT_MAGICAL_ROAS_GUARANTEE_RISK",
+        "CLIENT_PERSONAL_AD_ACCOUNT_OUTSIDE_BM",
     }
 )
 
@@ -203,6 +204,7 @@ class ClientScalingInput(BaseModel):
     magical_roas_promised: bool = False
     unit_economics_mer_anchored: bool = True
     client_owns_bm_pixel_domain: bool = True
+    ad_account_inside_client_bm: bool = True
     agency_uses_partner_access: bool = True
     weekly_proactive_report_enabled: bool = True
     includes_mer_spend_rev: bool = True
@@ -554,6 +556,12 @@ class Chapter14AnnualGrowthBlueprintAuditor:
             findings.append(
                 "CLIENT_ASSET_OWNERSHIP_VIOLATION: Client must own primary BM, Pixel & Domain; "
                 "agency must operate via Partner Access."
+            )
+
+        if not inp.ad_account_inside_client_bm:
+            findings.append(
+                "CLIENT_PERSONAL_AD_ACCOUNT_OUTSIDE_BM: Ad account is outside the client's primary "
+                "Business Portfolio (personal ad account risk); claim inside client BM before scaling."
             )
 
         if (
