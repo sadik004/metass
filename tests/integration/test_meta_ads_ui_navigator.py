@@ -265,3 +265,71 @@ def test_ch14_personal_ad_account_outside_bm_blocks_scaling() -> None:
     assert report.scaling_blocked is True
     assert any("CLIENT_PERSONAL_AD_ACCOUNT_OUTSIDE_BM" in f for f in report.priority_fix_plan)
 
+
+def test_ch15_prod_test_event_code_hard_block_and_auditor_scaling_blocks() -> None:
+    from decimal import Decimal
+    from pathlib import Path
+    import pytest
+    import cortexa.contracts
+    _ext_contracts = Path(r"E:\Cortexa\src\cortexa\contracts")
+    if _ext_contracts.exists() and str(_ext_contracts) not in cortexa.contracts.__path__:
+        cortexa.contracts.__path__.append(str(_ext_contracts))
+    from cortexa.contracts.meta_ads_models import CapiDispatchRequestDTO, CapiEventDTO, CapiUserDataDTO
+    from cortexa.gateways.meta_capi import MetaCapiDispatcher
+    from cortexa.session.chapter15_sgtm_datalayer_dedup_auditor import (
+        Chapter15SgtmDatalayerDedupAuditor,
+        Chapter15SgtmDatalayerDedupInput,
+        SgtmInfraCnameInput,
+        SgtmPreviewValidationInput,
+    )
+
+    class _NoCallClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def request(self, *args: object, **kwargs: object) -> dict[str, object]:
+            self.calls += 1
+            return {"events_received": 1}
+
+    client = _NoCallClient()
+    gw = MetaCapiDispatcher(client)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="test_event_code"):
+        req = CapiDispatchRequestDTO(
+            pixel_id="1174315501626270",
+            is_production=True,
+            test_event_code="TEST12345",
+            events=(
+                CapiEventDTO(
+                    event_name="Purchase",
+                    event_time=1796220000,
+                    event_id="ORD_98452",
+                    event_source_url="https://metrics.deshitech.com/checkout",
+                    user_data=CapiUserDataDTO(),
+                ),
+            ),
+        )
+        gw.dispatch_web_events(req)
+    assert client.calls == 0
+
+    auditor = Chapter15SgtmDatalayerDedupAuditor()
+    r_leak = auditor.run_audit(
+        Chapter15SgtmDatalayerDedupInput(
+            ad_account_id="act_315927032853094",
+            sgtm_preview=SgtmPreviewValidationInput(test_event_code_present=True),
+        )
+    )
+    assert r_leak.scaling_blocked is True
+    assert any("PREVIEW_PROD_TEST_EVENT_CODE_LEAK" in f for f in r_leak.priority_fix_plan)
+
+    r_infra = auditor.run_audit(
+        Chapter15SgtmDatalayerDedupInput(
+            ad_account_id="act_315927032853094",
+            sgtm_infra=SgtmInfraCnameInput(
+                server_container_url="https://gtm-track.stape.io",
+                root_domain="deshitech.com",
+            ),
+        )
+    )
+    assert r_infra.scaling_blocked is True
+    assert any("INFRA_THIRD_PARTY_DOMAIN_LEAK" in f for f in r_infra.priority_fix_plan)
+

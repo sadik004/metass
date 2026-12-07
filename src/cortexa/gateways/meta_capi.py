@@ -558,6 +558,10 @@ class MetaCapiDispatcher:
 
     def dispatch_web_events(self, req: CapiDispatchRequestDTO) -> CapiDispatchResultDTO:
         """Normalize, deduplicate (48h window), and dispatch web CAPI events."""
+        if req.is_production and (req.test_event_code or "").strip():
+            raise ValueError(
+                "PREVIEW_PROD_TEST_EVENT_CODE_LEAK: test_event_code is forbidden when is_production=True."
+            )
         now_ts = self._clock_epoch()
         self._evict_expired(now_ts)
         outbound: List[Dict[str, Any]] = []
@@ -635,6 +639,10 @@ class MetaCapiDispatcher:
 
     def dispatch_crm_lead_event(self, ev: CrmCapiLeadEventDTO) -> CapiDispatchResultDTO:
         """Dispatch a Conversion Leads CRM event (MQL -> SQL -> ClosedWon) with unhashed lead_id."""
+        if getattr(ev, "is_production", False) and (getattr(ev, "test_event_code", "") or "").strip():
+            raise ValueError(
+                "PREVIEW_PROD_TEST_EVENT_CODE_LEAK: test_event_code is forbidden on production CRM CAPI events."
+            )
         self._evict_expired(self._clock_epoch())
         dedup_key = (ev.dataset_id, ev.stage.value, ev.event_id)
         if dedup_key in self._seen_events:

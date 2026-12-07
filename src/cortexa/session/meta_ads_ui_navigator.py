@@ -1377,6 +1377,104 @@ class MetaAdsUiNavigator:
             await asyncio.sleep(0.5)
         return {"verified_metrics": verified, "missing_metrics": missing, "cancelled_cleanly": cancelled}
 
+    async def inspect_events_manager_dataset(
+        self,
+        session_id: str,
+        dataset_id: str,
+        act_id: str,
+    ) -> dict[str, Any]:
+        """Read-only Events Manager inspection across Overview, Diagnostics, Test events & Traffic permissions."""
+        page = self._page(session_id)
+        session = self._mgr._sessions.get(session_id)
+        numeric_act = act_id.strip().removeprefix("act_")
+        numeric_ds = dataset_id.strip()
+        overview_url = (
+            f"https://business.facebook.com/events_manager2/list/dataset/{numeric_ds}/overview?act={numeric_act}"
+        )
+        await self._mgr._async_navigate(session_id, overview_url)
+        await asyncio.sleep(4.0)
+
+        async def _click_tab(tab_label: str) -> bool:
+            rect = await page.evaluate(
+                """(lbl) => {
+                    const els = Array.from(document.querySelectorAll('[role="tab"], a, button, [role="button"], div, span'))
+                        .filter(el => {
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) return false;
+                            const t = (el.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
+                            return t.toLowerCase() === lbl.toLowerCase();
+                        });
+                    if (!els.length) return null;
+                    els.sort((a, b) => {
+                        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+                        return (ra.width * ra.height) - (rb.width * rb.height);
+                    });
+                    const r = els[0].getBoundingClientRect();
+                    return {x: r.x, y: r.y, width: r.width, height: r.height};
+                }""",
+                tab_label,
+            )
+            if rect is None:
+                return False
+            tx = rect["x"] + rect["width"] / 2.0
+            ty = rect["y"] + rect["height"] / 2.0
+            await self._mgr._ensure_visual_cursor(page)
+            if session is not None:
+                await self._mgr._human_bezier_move(page, session, tx, ty, target_width_px=float(rect["width"]))
+                session.mouse_pos = (tx, ty)
+            await self._mgr._visual_cursor_badge(page, tx, ty, tab_label, "#e11d48")
+            await asyncio.sleep(0.18)
+            await page.mouse.click(tx, ty)
+            await asyncio.sleep(2.2)
+            return True
+
+        overview_data = await page.evaluate(
+            """() => {
+                const txt = (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
+                const rows = Array.from(document.querySelectorAll('[role="row"]'))
+                    .filter(r => r.getBoundingClientRect().width > 0 && /pageview|purchase|viewcontent|addtocart/i.test(r.innerText || ''));
+                return {
+                    url: location.href,
+                    has_capi_pixel: txt.includes('Conversions API') && txt.includes('Meta Pixel'),
+                    no_connected_catalogs: txt.includes('No connected catalogs'),
+                    events_count: rows.length,
+                    snippet: txt.slice(0, 800),
+                };
+            }"""
+        )
+
+        diag_ok = await _click_tab("Diagnostics")
+        diag_text = await page.evaluate(
+            """() => (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ').slice(0, 800)"""
+        )
+
+        te_ok = await _click_tab("Test events")
+        te_text = await page.evaluate(
+            """() => (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ').slice(0, 800)"""
+        )
+
+        set_ok = await _click_tab("Settings")
+        await asyncio.sleep(1.0)
+        await page.mouse.move(700, 450)
+        for _ in range(5):
+            await page.mouse.wheel(0, 450)
+            await asyncio.sleep(0.3)
+        tp_text = await page.evaluate(
+            """() => {
+                const full = (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
+                const idx = full.toLowerCase().indexOf('traffic permissions');
+                return idx >= 0 ? full.slice(Math.max(0, idx - 60), idx + 650) : full.slice(0, 800);
+            }"""
+        )
+
+        return {
+            "dataset_id": numeric_ds,
+            "overview": overview_data,
+            "diagnostics": {"clicked": diag_ok, "no_errors": "no errors at this time" in diag_text.lower(), "snippet": diag_text},
+            "test_events": {"clicked": te_ok, "snippet": te_text},
+            "traffic_permissions": {"clicked": set_ok, "has_allow_list": "allow list" in tp_text.lower(), "snippet": tp_text},
+        }
+
     async def open_all_tools_item(
         self,
         session_id: str,
