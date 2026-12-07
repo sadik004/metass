@@ -1389,12 +1389,39 @@ class MetaAdsUiNavigator:
         numeric_act = act_id.strip().removeprefix("act_")
         numeric_ds = dataset_id.strip()
         overview_url = (
-            f"https://business.facebook.com/events_manager2/list/dataset/{numeric_ds}/overview?act={numeric_act}"
+            f"https://eventsmanager.facebook.com/events_manager2/list/dataset/{numeric_ds}/overview?act={numeric_act}"
         )
         await self._mgr._async_navigate(session_id, overview_url)
-        await asyncio.sleep(4.0)
 
-        async def _click_tab(tab_label: str) -> bool:
+        async def _wait_any_anchor(anchors: Sequence[str], timeout_s: float = 6.0) -> bool:
+            deadline = asyncio.get_running_loop().time() + timeout_s
+            while asyncio.get_running_loop().time() < deadline:
+                for anchor in anchors:
+                    if await self._wait_for_visible_text(page, anchor, timeout_ms=350):
+                        return True
+                await asyncio.sleep(0.25)
+            return False
+
+        async def _main_text() -> str:
+            return await page.evaluate(
+                """() => {
+                    const mains = Array.from(document.querySelectorAll('[role="main"]'))
+                        .filter(m => { const r = m.getBoundingClientRect(); return r.width > 200 && r.height > 200; });
+                    let root = document.body;
+                    if (mains.length) {
+                        mains.sort((a, b) => {
+                            const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+                            return (rb.width * rb.height) - (ra.width * ra.height);
+                        });
+                        root = mains[0];
+                    }
+                    return (root.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
+                }"""
+            )
+
+        await _wait_any_anchor(("Conversions API", "Event activities", "Dataset ID"), timeout_s=8.0)
+
+        async def _click_tab(tab_label: str, anchors: Sequence[str]) -> bool:
             rect = await page.evaluate(
                 """(lbl) => {
                     const els = Array.from(document.querySelectorAll('[role="tab"], a, button, [role="button"], div, span'))
@@ -1423,14 +1450,14 @@ class MetaAdsUiNavigator:
                 await self._mgr._human_bezier_move(page, session, tx, ty, target_width_px=float(rect["width"]))
                 session.mouse_pos = (tx, ty)
             await self._mgr._visual_cursor_badge(page, tx, ty, tab_label, "#e11d48")
-            await asyncio.sleep(0.18)
+            await asyncio.sleep(0.15)
             await page.mouse.click(tx, ty)
-            await asyncio.sleep(2.2)
+            await _wait_any_anchor(anchors, timeout_s=6.0)
             return True
 
+        ov_txt = await _main_text()
         overview_data = await page.evaluate(
-            """() => {
-                const txt = (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
+            """(txt) => {
                 const rows = Array.from(document.querySelectorAll('[role="row"]'))
                     .filter(r => r.getBoundingClientRect().width > 0 && /pageview|purchase|viewcontent|addtocart/i.test(r.innerText || ''));
                 return {
@@ -1438,33 +1465,47 @@ class MetaAdsUiNavigator:
                     has_capi_pixel: txt.includes('Conversions API') && txt.includes('Meta Pixel'),
                     no_connected_catalogs: txt.includes('No connected catalogs'),
                     events_count: rows.length,
-                    snippet: txt.slice(0, 800),
+                    snippet: txt.slice(0, 650),
                 };
+            }""",
+            ov_txt,
+        )
+
+        diag_ok = await _click_tab("Diagnostics", ("Active errors", "No errors at this time"))
+        diag_text = (await _main_text())[:650]
+
+        te_ok = await _click_tab("Test events", ("Test your events", "Test Events"))
+        te_text = (await _main_text())[:650]
+
+        set_ok = await _click_tab("Settings", ("Dataset ID", "Manage Meta Pixel settings"))
+        pixel_settings = await page.evaluate(
+            """() => {
+                const mains = Array.from(document.querySelectorAll('[role="main"]'))
+                    .filter(m => { const r = m.getBoundingClientRect(); return r.width > 200 && r.height > 200; });
+                const root = mains.length ? mains[0] : document.body;
+                const toggles = Array.from(root.querySelectorAll('[role="switch"], input[type="checkbox"]'))
+                    .filter(el => el.getBoundingClientRect().width > 0)
+                    .map(el => {
+                        const row = el.closest('[role="listitem"], div') || el.parentElement;
+                        return {
+                            label: (el.getAttribute('aria-label') || (row ? row.innerText : '') || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
+                            checked: el.getAttribute('aria-checked') !== null ? el.getAttribute('aria-checked') === 'true' : Boolean(el.checked),
+                        };
+                    });
+                return toggles.slice(0, 12);
             }"""
         )
 
-        diag_ok = await _click_tab("Diagnostics")
-        diag_text = await page.evaluate(
-            """() => (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ').slice(0, 800)"""
-        )
-
-        te_ok = await _click_tab("Test events")
-        te_text = await page.evaluate(
-            """() => (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ').slice(0, 800)"""
-        )
-
-        set_ok = await _click_tab("Settings")
-        await asyncio.sleep(1.0)
         await page.mouse.move(700, 450)
         for _ in range(5):
             await page.mouse.wheel(0, 450)
-            await asyncio.sleep(0.3)
-        tp_text = await page.evaluate(
-            """() => {
-                const full = (document.body.innerText || '').replace(/\\u200b/g, '').trim().replace(/\\s+/g, ' ');
-                const idx = full.toLowerCase().indexOf('traffic permissions');
-                return idx >= 0 ? full.slice(Math.max(0, idx - 60), idx + 650) : full.slice(0, 800);
-            }"""
+            await asyncio.sleep(0.25)
+        full_set_txt = await _main_text()
+        tp_idx = full_set_txt.lower().find("traffic permissions")
+        tp_text = (
+            full_set_txt[max(0, tp_idx - 40) : tp_idx + 550]
+            if tp_idx >= 0
+            else full_set_txt[:650]
         )
 
         return {
@@ -1472,6 +1513,7 @@ class MetaAdsUiNavigator:
             "overview": overview_data,
             "diagnostics": {"clicked": diag_ok, "no_errors": "no errors at this time" in diag_text.lower(), "snippet": diag_text},
             "test_events": {"clicked": te_ok, "snippet": te_text},
+            "pixel_settings": {"toggles": pixel_settings},
             "traffic_permissions": {"clicked": set_ok, "has_allow_list": "allow list" in tp_text.lower(), "snippet": tp_text},
         }
 

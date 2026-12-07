@@ -333,3 +333,29 @@ def test_ch15_prod_test_event_code_hard_block_and_auditor_scaling_blocks() -> No
     assert r_infra.scaling_blocked is True
     assert any("INFRA_THIRD_PARTY_DOMAIN_LEAK" in f for f in r_infra.priority_fix_plan)
 
+
+def test_ch16_itp_and_three_tab_prod_leak_block_scaling() -> None:
+    from decimal import Decimal
+    from cortexa.session.chapter16_itp_bot_crm_emq_auditor import (
+        Chapter16ItpBotCrmEmqAuditor,
+        Chapter16ItpBotCrmEmqInput,
+        LiveThreeTabDebugInput,
+        SafariItpCookieInput,
+    )
+
+    auditor = Chapter16ItpBotCrmEmqAuditor()
+    rep = auditor.run_audit(
+        Chapter16ItpBotCrmEmqInput(
+            ad_account_id="act_315927032853094",
+            safari_itp=SafariItpCookieInput(
+                ios_safari_traffic_pct=Decimal("34.00"),
+                stape_cookie_keeper_enabled=False,
+            ),
+            live_three_tab_debug=LiveThreeTabDebugInput(prod_test_event_code_present=True),
+        )
+    )
+    assert rep.overall_passed is False
+    assert rep.scaling_blocked is True
+    assert any("ITP_COOKIE_KEEPER_DISABLED" in f for f in rep.priority_fix_plan)
+    assert any("DEBUG_PROD_TEST_CODE_LEAK" in f for f in rep.priority_fix_plan)
+
