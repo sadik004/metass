@@ -1268,53 +1268,98 @@ class MetaAdsUiNavigator:
             )"""
         )
         if not already_open:
-            cols_rect = await page.evaluate(
+            opened_via_pw = False
+            if hasattr(page, "get_by_text"):
+                try:
+                    cols_loc = page.locator('button, [role="button"]').filter(has_text="Columns:").first
+                    await cols_loc.click(timeout=4000)
+                    cust_loc = page.get_by_text("Customize columns", exact=True).last
+                    await cust_loc.wait_for(state="visible", timeout=4000)
+                    await cust_loc.click(timeout=4000)
+                    opened_via_pw = True
+                except Exception:
+                    opened_via_pw = False
+            if not opened_via_pw:
+                cols_rect = await page.evaluate(
+                    """() => {
+                        const els = Array.from(document.querySelectorAll('button, [role="button"], div'))
+                            .filter(e => {
+                                const r = e.getBoundingClientRect();
+                                return r.width > 0 && r.height > 0 && (e.innerText || '').trim().toLowerCase().startsWith('columns:');
+                            });
+                        if (!els.length) return null;
+                        const r = els[els.length - 1].getBoundingClientRect();
+                        return {x: r.x, y: r.y, width: r.width, height: r.height};
+                    }"""
+                )
+                if cols_rect is None:
+                    raise TimeoutError("Columns dropdown button not found in Ads Manager toolbar.")
+                cx = cols_rect["x"] + cols_rect["width"] / 2.0
+                cy = cols_rect["y"] + cols_rect["height"] / 2.0
+                await self._mgr._ensure_visual_cursor(page)
+                if session is not None:
+                    await self._mgr._human_bezier_move(page, session, cx, cy, target_width_px=float(cols_rect["width"]))
+                    session.mouse_pos = (cx, cy)
+                await page.mouse.click(cx, cy)
+
+                cust_rect = None
+                cust_deadline = asyncio.get_running_loop().time() + 3.0
+                while asyncio.get_running_loop().time() < cust_deadline:
+                    cust_rect = await self._mgr._find_visible_rect(
+                        page, 'div, span, [role="menuitem"], [role="button"]', "Customize columns", exact=True, pick_last=True
+                    )
+                    if cust_rect is not None:
+                        break
+                    await asyncio.sleep(0.2)
+                if cust_rect is None:
+                    raise TimeoutError("'Customize columns' menu item did not appear.")
+                kx = cust_rect["x"] + cust_rect["width"] / 2.0
+                ky = cust_rect["y"] + cust_rect["height"] / 2.0
+                if session is not None:
+                    await self._mgr._human_bezier_move(page, session, kx, ky, target_width_px=float(cust_rect["width"]))
+                    session.mouse_pos = (kx, ky)
+                await page.mouse.click(kx, ky)
+
+        wait_deadline = asyncio.get_running_loop().time() + max(3.0, settle_timeout_s * 2.0)
+        sbox = None
+        while asyncio.get_running_loop().time() < wait_deadline:
+            sbox = await page.evaluate(
                 """() => {
-                    const els = Array.from(document.querySelectorAll('button, [role="button"], div'))
-                        .filter(e => {
-                            const r = e.getBoundingClientRect();
-                            return r.width > 0 && r.height > 0 && (e.innerText || '').trim().toLowerCase().startsWith('columns:');
-                        });
-                    if (!els.length) return null;
-                    const r = els[els.length - 1].getBoundingClientRect();
-                    return {x: r.x, y: r.y, width: r.width, height: r.height};
+                    const ds = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+                        .filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+                    if (!ds.length) return null;
+                    const d = ds[ds.length - 1];
+                    const inp = Array.from(d.querySelectorAll('input[type="text"], input[type="search"], input:not([type])'))
+                        .find(el => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 15; });
+                    if (!inp) return null;
+                    const r = inp.getBoundingClientRect();
+                    return {x: r.x + r.width / 2.0, y: r.y + r.height / 2.0};
                 }"""
             )
-            if cols_rect is None:
-                raise TimeoutError("Columns dropdown button not found in Ads Manager toolbar.")
-            cx = cols_rect["x"] + cols_rect["width"] / 2.0
-            cy = cols_rect["y"] + cols_rect["height"] / 2.0
-            await self._mgr._ensure_visual_cursor(page)
-            if session is not None:
-                await self._mgr._human_bezier_move(page, session, cx, cy, target_width_px=float(cols_rect["width"]))
-                session.mouse_pos = (cx, cy)
-            await page.mouse.click(cx, cy)
-            await asyncio.sleep(0.7)
-
-            cust_rect = await self._mgr._find_visible_rect(page, 'div, span, [role="menuitem"], [role="button"]', "Customize columns", exact=True)
-            if cust_rect is None:
-                raise TimeoutError("'Customize columns' menu item did not appear.")
-            kx = cust_rect["x"] + cust_rect["width"] / 2.0
-            ky = cust_rect["y"] + cust_rect["height"] / 2.0
-            if session is not None:
-                await self._mgr._human_bezier_move(page, session, kx, ky, target_width_px=float(cust_rect["width"]))
-                session.mouse_pos = (kx, ky)
-            await page.mouse.click(kx, ky)
-            await asyncio.sleep(1.2)
-
-        sbox = await page.evaluate(
-            """() => {
-                const ds = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
-                    .filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-                if (!ds.length) return null;
-                const d = ds[ds.length - 1];
-                const inp = Array.from(d.querySelectorAll('input[type="text"], input[type="search"], input:not([type])'))
-                    .find(el => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 15; });
-                if (!inp) return null;
-                const r = inp.getBoundingClientRect();
-                return {x: r.x + r.width / 2.0, y: r.y + r.height / 2.0};
-            }"""
-        )
+            if sbox is not None:
+                break
+            await asyncio.sleep(0.25)
+        if sbox is None:
+            # Fallback: use Playwright locator actionability click if raw coordinates missed the React portal item
+            try:
+                cust_loc = page.get_by_text("Customize columns", exact=True).last
+                await cust_loc.click(timeout=3000)
+                await asyncio.sleep(0.8)
+                sbox = await page.evaluate(
+                    """() => {
+                        const ds = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+                            .filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+                        if (!ds.length) return null;
+                        const d = ds[ds.length - 1];
+                        const inp = Array.from(d.querySelectorAll('input[type="text"], input[type="search"], input:not([type])'))
+                            .find(el => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 15; });
+                        if (!inp) return null;
+                        const r = inp.getBoundingClientRect();
+                        return {x: r.x + r.width / 2.0, y: r.y + r.height / 2.0};
+                    }"""
+                )
+            except Exception:
+                sbox = None
         if sbox is None:
             raise TimeoutError("Visible search input not found inside Customize columns dialog.")
 
@@ -1339,20 +1384,30 @@ class MetaAdsUiNavigator:
             while asyncio.get_running_loop().time() < deadline:
                 matched = await page.evaluate(
                     """(m) => {
-                        const containers = Array.from(
-                            document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="listbox"], [role="menu"]')
-                        ).filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-                        if (containers.some(c => (c.innerText || '').toLowerCase().includes(m.toLowerCase()))) {
-                            return true;
-                        }
-                        // Portal search dropdowns in Customize columns render outside [role="dialog"] around x>=250, y>=120
-                        return Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], span, div'))
-                            .some(el => {
-                                const r = el.getBoundingClientRect();
-                                if (r.width <= 0 || r.height <= 0 || r.x < 250 || r.y < 120) return false;
-                                const t = (el.innerText || '').trim().toLowerCase();
-                                return t.length > 0 && t.length < 80 && t.includes(m.toLowerCase());
-                            });
+                        const needle = m.trim().toLowerCase();
+                        if (!needle) return false;
+                        // Reject empty-result banners such as 'No metrics found for "<query>"'
+                        const noResults = Array.from(document.querySelectorAll('div, span')).some(el => {
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) return false;
+                            const t = (el.innerText || '').trim().toLowerCase();
+                            return t.startsWith('no metrics found');
+                        });
+                        if (noResults) return false;
+
+                        // Check real metric rows/checkboxes/options inside Customize columns or portal dropdowns
+                        return Array.from(
+                            document.querySelectorAll('[role="checkbox"], [role="option"], [role="menuitem"], label, span, div')
+                        ).some(el => {
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) return false;
+                            const t = (el.innerText || '').trim().toLowerCase();
+                            if (!t || t.length >= 90 || t.startsWith('no metrics found')) return false;
+                            if (!t.includes(needle)) return false;
+                            const isControl = el.closest('label, [role="checkbox"], [role="row"], [role="option"], [role="menuitem"]') !== null;
+                            const inPortal = r.x >= 250 && r.y >= 120;
+                            return isControl || inPortal;
+                        });
                     }""",
                     metric,
                 )
@@ -1376,6 +1431,107 @@ class MetaAdsUiNavigator:
             cancelled = True
             await asyncio.sleep(0.5)
         return {"verified_metrics": verified, "missing_metrics": missing, "cancelled_cleanly": cancelled}
+
+    async def open_create_campaign_modal(
+        self,
+        session_id: str,
+        *,
+        objectives_to_verify: Sequence[str] = ("Leads", "App promotion"),
+        cancel_after: bool = True,
+    ) -> dict[str, Any]:
+        """Read-only verification of Ads Manager '+ Create' objective modal (skips disabled save_view_button)."""
+        page = self._page(session_id)
+        session = self._mgr._sessions.get(session_id)
+
+        clicked = False
+        if hasattr(page, "get_by_role"):
+            exact_create = page.get_by_role("button", name="Create", exact=True)
+            cnt = await exact_create.count()
+            for idx in range(cnt):
+                cand = exact_create.nth(idx)
+                try:
+                    if (await cand.get_attribute("aria-disabled")) != "true" and await cand.is_visible():
+                        await cand.click(timeout=5000)
+                        clicked = True
+                        break
+                except Exception:
+                    continue
+
+        if not clicked:
+            create_rect = await page.evaluate(
+                """() => {
+                    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(el => {
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) return false;
+                        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                        const surf = (el.getAttribute('data-surface') || '').toLowerCase();
+                        if (surf.includes('save_view')) return false;
+                        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                        return t === 'create' || t === '+ create';
+                    });
+                    if (!btns.length) return null;
+                    const r = btns[0].getBoundingClientRect();
+                    return {x: r.x, y: r.y, width: r.width, height: r.height};
+                }"""
+            )
+            if create_rect is None:
+                raise TimeoutError("Enabled '+ Create' campaign button not found in Ads Manager toolbar.")
+
+            cx = create_rect["x"] + create_rect["width"] / 2.0
+            cy = create_rect["y"] + create_rect["height"] / 2.0
+            await self._mgr._ensure_visual_cursor(page)
+            if session is not None:
+                await self._mgr._human_bezier_move(page, session, cx, cy, target_width_px=float(create_rect["width"]))
+                session.mouse_pos = (cx, cy)
+            await page.mouse.click(cx, cy)
+
+        deadline = asyncio.get_running_loop().time() + 5.0
+        modal_text = ""
+        while asyncio.get_running_loop().time() < deadline:
+            modal_text = await page.evaluate(
+                """() => {
+                    const ds = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+                        .filter(d => { const r = d.getBoundingClientRect(); return r.width > 200 && r.height > 200; });
+                    return ds.length ? (ds[ds.length - 1].innerText || '') : '';
+                }"""
+            )
+            if modal_text.strip():
+                break
+            await asyncio.sleep(0.25)
+
+        lowered = modal_text.lower()
+        found_objectives = [obj for obj in objectives_to_verify if obj.lower() in lowered]
+        missing_objectives = [obj for obj in objectives_to_verify if obj.lower() not in lowered]
+
+        cancelled = False
+        if cancel_after:
+            if hasattr(page, "get_by_role"):
+                try:
+                    dlg = page.get_by_role("dialog").last
+                    c_btn = dlg.get_by_role("button", name="Cancel").last
+                    await c_btn.click(timeout=5000)
+                    await dlg.wait_for(state="hidden", timeout=8000)
+                    cancelled = True
+                except Exception:
+                    cancelled = False
+            if not cancelled:
+                cancel_rect = await self._mgr._find_visible_rect(
+                    page, 'button, [role="button"]', "Cancel", exact=True, in_dialog=True, pick_last=True
+                )
+                if cancel_rect is not None:
+                    await page.mouse.click(
+                        cancel_rect["x"] + cancel_rect["width"] / 2.0,
+                        cancel_rect["y"] + cancel_rect["height"] / 2.0,
+                    )
+                    cancelled = True
+                    await asyncio.sleep(0.5)
+
+        return {
+            "modal_opened": bool(modal_text.strip()),
+            "found_objectives": found_objectives,
+            "missing_objectives": missing_objectives,
+            "cancelled_cleanly": cancelled,
+        }
 
     async def inspect_events_manager_dataset(
         self,

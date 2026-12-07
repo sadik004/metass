@@ -404,6 +404,13 @@ def test_ch17_review_bug_fixes_edge_cases() -> None:
     assert saas_zero.passed is False
     assert "SAAS_TRIAL_TO_PAID_CONVERSION_LOW" in "\n".join(saas_zero.findings)
 
+    # 6. Blank/whitespace sample_lead_id when lead_id_saved_in_crm=True must fail closed
+    blank_lead_id = auditor.audit_crm_capi(
+        CrmSalesFunnelCapiInput(lead_id_saved_in_crm=True, sample_lead_id="   ")
+    )
+    assert blank_lead_id.passed is False
+    assert "CRM_CAPI_LEAD_ID_FORMAT_INVALID" in "\n".join(blank_lead_id.findings)
+
 
 def test_ch17_frozen_dto_immutability() -> None:
     dto = LeadGenQualityInput()

@@ -446,7 +446,7 @@ class Chapter17MultiBusinessModelAuditor:
                 "CRM_CAPI_LEAD_ID_MISSING: Persist Meta 16-digit lead_id from Instant Form "
                 "into CRM (HubSpot/GoHighLevel/Google Sheets)."
             )
-        elif inp.sample_lead_id.strip() and not _LEAD_ID_RE.match(inp.sample_lead_id.strip()):
+        elif not _LEAD_ID_RE.match(inp.sample_lead_id.strip()):
             findings.append(
                 "CRM_CAPI_LEAD_ID_FORMAT_INVALID: Sample lead_id must be a 15-17 digit "
                 "numeric Meta Lead ID."

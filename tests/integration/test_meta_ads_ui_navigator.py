@@ -359,3 +359,92 @@ def test_ch16_itp_and_three_tab_prod_leak_block_scaling() -> None:
     assert any("ITP_COOKIE_KEEPER_DISABLED" in f for f in rep.priority_fix_plan)
     assert any("DEBUG_PROD_TEST_CODE_LEAK" in f for f in rep.priority_fix_plan)
 
+
+def test_ch17_customize_columns_and_create_modal_guards() -> None:
+    class _Ch17Mouse:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[float, float]] = []
+
+        async def click(self, x: float, y: float) -> None:
+            self.clicks.append((x, y))
+
+        async def move(self, _x: float, _y: float) -> None:
+            return None
+
+    class _Ch17SearchLoc(_StubLocator):
+        def __init__(self) -> None:
+            super().__init__(visible=True, text="")
+            self.typed: list[str] = []
+
+        async def click(self) -> None:
+            return None
+
+        async def fill(self, _val: str) -> None:
+            return None
+
+        async def type(self, val: str, delay: int = 0) -> None:
+            self.typed.append(val)
+
+    class _Ch17Page(_StubPage):
+        def __init__(self) -> None:
+            super().__init__(set(), {"Search for metrics"})
+            self.mouse = _Ch17Mouse()
+            self._search = _Ch17SearchLoc()
+
+        def locator(self, selector: str) -> _StubLocator:
+            if "Search for metrics" in selector:
+                return self._search
+            return super().locator(selector)
+
+        async def evaluate(self, js: str, arg: Any = None) -> Any:
+            if "Search for metrics" in js or "input[type=\"search\"]" in js:
+                return {"x": 300.0, "y": 150.0}
+            if "no metrics found" in js and arg is not None:
+                return arg == "Messaging"
+            if "save_view" in js:
+                return {"x": 80.0, "y": 280.0, "width": 90.0, "height": 34.0}
+            if "aria-modal" in js:
+                return "Choose a campaign objective\nLeads\nApp promotion"
+            return None
+
+    class _Ch17Mgr(_StubManager):
+        def __init__(self, page_obj: _StubPage) -> None:
+            super().__init__(page_obj)
+            self._sessions = {"meta_ch17": _StubSession(page_obj)}
+
+        async def _ensure_visual_cursor(self, _page: Any) -> None:
+            return None
+
+        async def _human_bezier_move(self, _page: Any, _session: Any, _x: float, _y: float, **_kw: Any) -> None:
+            return None
+
+        async def _find_visible_rect(self, _page: Any, _sel: str, text: str, **_kw: Any) -> dict[str, float] | None:
+            if text in ("Columns", "Customize columns", "Cancel"):
+                return {"x": 400.0, "y": 220.0, "width": 100.0, "height": 30.0}
+            return None
+
+    page = _Ch17Page()
+    nav = MetaAdsUiNavigator(_Ch17Mgr(page))
+
+    async def _run() -> None:
+        cols = await nav.verify_customize_columns(
+            "meta_ch17",
+            ["Messaging", "Messaging purchases"],
+            settle_timeout_s=0.3,
+        )
+        assert cols["verified_metrics"] == ["Messaging"]
+        assert cols["missing_metrics"] == ["Messaging purchases"]
+        assert cols["cancelled_cleanly"] is True
+
+        modal = await nav.open_create_campaign_modal(
+            "meta_ch17",
+            objectives_to_verify=("Leads", "App promotion"),
+            cancel_after=True,
+        )
+        assert modal["modal_opened"] is True
+        assert modal["found_objectives"] == ["Leads", "App promotion"]
+        assert modal["missing_objectives"] == []
+        assert modal["cancelled_cleanly"] is True
+
+    asyncio.run(_run())
+
