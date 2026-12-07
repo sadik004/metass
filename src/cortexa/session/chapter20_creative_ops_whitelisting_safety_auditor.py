@@ -96,7 +96,12 @@ _BOT_CLICK_SPEND_SHARE_PCT = Decimal("10.00")
 _BOT_CLICK_LOW_CPC_USD = Decimal("0.05")
 
 # Blocking code sets (O(1) membership)
-_POST_ID_BLOCK_CODES = frozenset({"CH20_POST_ID_STACKING_MISSING"})
+_POST_ID_BLOCK_CODES = frozenset(
+    {
+        "CH20_POST_ID_STACKING_MISSING",
+        "CH20_POST_ID_FLEXIBLE_OR_MULTIPLACEMENT_CONFLICT",
+    }
+)
 _MODERATION_BLOCK_CODES = frozenset(
     {
         "CH20_COMMENT_LINK_BLOCKING_DISABLED",

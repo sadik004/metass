@@ -366,13 +366,25 @@ def test_ch20_edge_cases_inf_nan_and_arch_gate() -> None:
     )
     assert str(zero_ctr_partner.ctr_lift_pct) == "0.00"
 
-    # 4. Non-numeric Post ID rejected
+    # 4. Non-numeric Post ID rejected; Flexible Ad conflict blocks scaling
     bad_post_id = auditor.audit_post_id_stacking(
         PostIdStackingInput(post_id="not_a_numeric_id")
     )
     assert bad_post_id.passed is False
     assert bad_post_id.post_id_present is False
     assert "CH20_POST_ID_STACKING_MISSING" in "\n".join(bad_post_id.findings)
+
+    flex_conflict = auditor.run_audit(
+        Chapter20CreativeOpsWhitelistingSafetyInput(
+            ad_account_id="act_315927032853094",
+            post_id_stacking=PostIdStackingInput(flexible_ad_enabled=True),
+        )
+    )
+    assert flex_conflict.overall_passed is False
+    assert flex_conflict.scaling_blocked is True
+    assert "CH20_POST_ID_FLEXIBLE_OR_MULTIPLACEMENT_CONFLICT" in "\n".join(
+        flex_conflict.priority_fix_plan
+    )
 
     repo_root = Path(__file__).resolve().parents[2]
     src_root = repo_root / "src" / "cortexa"
