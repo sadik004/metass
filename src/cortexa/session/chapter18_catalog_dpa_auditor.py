@@ -476,16 +476,22 @@ class Chapter18CatalogDpaAuditor:
             and inp.baseline_cpa_usd is not None
             and inp.baseline_cpa_usd > _ZERO
         ):
-            cpa_delta_pct = _q2(
-                ((inp.broad_catalog_7d_cpa_usd - inp.baseline_cpa_usd) / inp.baseline_cpa_usd)
-                * Decimal("100")
-            )
-            if cpa_delta_pct > _ZERO:
+            if inp.broad_catalog_7d_cpa_usd == _ZERO:
                 findings.append(
-                    f"CH18_BROAD_CATALOG_CPA_WORSE_THAN_BASELINE: Broad catalog 7d CPA "
-                    f"${_q2(inp.broad_catalog_7d_cpa_usd)} is +{cpa_delta_pct}% above baseline "
-                    f"${_q2(inp.baseline_cpa_usd)}."
+                    "CH18_BROAD_CATALOG_ZERO_CPA_TELEMETRY: Broad catalog 7d CPA is $0.00 "
+                    "(zero-conversion or missing telemetry); cannot evaluate CPA improvement vs baseline."
                 )
+            else:
+                cpa_delta_pct = _q2(
+                    ((inp.broad_catalog_7d_cpa_usd - inp.baseline_cpa_usd) / inp.baseline_cpa_usd)
+                    * Decimal("100")
+                )
+                if cpa_delta_pct > _ZERO:
+                    findings.append(
+                        f"CH18_BROAD_CATALOG_CPA_WORSE_THAN_BASELINE: Broad catalog 7d CPA "
+                        f"${_q2(inp.broad_catalog_7d_cpa_usd)} is +{cpa_delta_pct}% above baseline "
+                        f"${_q2(inp.baseline_cpa_usd)}."
+                    )
 
         cold_applicable = inp.total_distinct_products >= _MIN_PRODUCTS_FOR_ADVANTAGE_CATALOG
         cold_valid = (

@@ -1533,6 +1533,44 @@ class MetaAdsUiNavigator:
             "cancelled_cleanly": cancelled,
         }
 
+    async def inspect_commerce_manager_catalogs(
+        self,
+        session_id: str,
+        bm_id: str,
+    ) -> dict[str, Any]:
+        """Read-only Commerce Manager inspection for live Commerce Account & Catalog IDs."""
+        import re as _re
+
+        page = self._page(session_id)
+        numeric_bm = bm_id.strip()
+        cm_url = f"https://business.facebook.com/commerce/?business_id={numeric_bm}"
+        await self._mgr._async_navigate(session_id, cm_url)
+
+        deadline = asyncio.get_running_loop().time() + 8.0
+        body_text = ""
+        while asyncio.get_running_loop().time() < deadline:
+            body_text = await page.evaluate(
+                "() => (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim()"
+            )
+            low = body_text.lower()
+            if "catalog id:" in low or "commerce accounts" in low or "create a catalog" in low:
+                break
+            await asyncio.sleep(0.35)
+
+        catalogs: list[dict[str, str]] = []
+        for m in _re.finditer(r"([A-Za-z0-9_.\-]+)\s+Catalog ID:\s*(\d{8,20})", body_text):
+            catalogs.append({"name": m.group(1).strip(), "catalog_id": m.group(2)})
+
+        commerce_accounts = _re.findall(r"ID:\s*(\d{10,20})", body_text)
+        return {
+            "bm_id": numeric_bm,
+            "url": getattr(page, "url", cm_url),
+            "has_catalog_ui": "catalog" in body_text.lower() or "commerce" in body_text.lower(),
+            "commerce_account_ids": commerce_accounts,
+            "catalogs": catalogs,
+            "snippet": body_text[:600],
+        }
+
     async def inspect_events_manager_dataset(
         self,
         session_id: str,

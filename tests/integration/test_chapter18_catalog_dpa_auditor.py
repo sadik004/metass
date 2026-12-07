@@ -322,6 +322,17 @@ def test_ch18_edge_cases_inf_nan_and_arch_gate() -> None:
     assert worse_cpa.cpa_delta_pct == Decimal("25.00")
     assert "CH18_BROAD_CATALOG_CPA_WORSE_THAN_BASELINE" in "\n".join(worse_cpa.findings)
 
+    # Zero 7d CPA must NOT pass as -100.00% improvement
+    zero_cpa = auditor.audit_advantage_plus_catalog(
+        AdvantagePlusCatalogInput(
+            broad_catalog_7d_cpa_usd=Decimal("0.00"),
+            baseline_cpa_usd=Decimal("25.00"),
+        )
+    )
+    assert zero_cpa.passed is False
+    assert zero_cpa.cpa_delta_pct is None
+    assert "CH18_BROAD_CATALOG_ZERO_CPA_TELEMETRY" in "\n".join(zero_cpa.findings)
+
     repo_root = Path(__file__).resolve().parents[2]
     src_root = repo_root / "src" / "cortexa"
     gate = ArchitectureAndAntiGamingGate(src_root)

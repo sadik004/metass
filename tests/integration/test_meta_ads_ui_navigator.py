@@ -448,3 +448,28 @@ def test_ch17_customize_columns_and_create_modal_guards() -> None:
 
     asyncio.run(_run())
 
+
+def test_ch18_commerce_manager_catalog_readback() -> None:
+    class _Ch18Page(_StubPage):
+        def __init__(self) -> None:
+            super().__init__(set(), set())
+            self.url = "https://business.facebook.com/commerce/?business_id=1681207548938914"
+
+        async def evaluate(self, _js: str, _arg: Any = None) -> Any:
+            return (
+                "Commerce Manager Assets Commerce Accounts Noob Be Like Pro ID: 1444349352681582 "
+                "Catalogs Manage list kola Catalog ID: 561949692005977"
+            )
+
+    class _Ch18Mgr(_StubManager):
+        async def _async_navigate(self, sid: str, url: str) -> dict[str, Any]:
+            self._get_session_or_raise(sid).page.url = url
+            return {"ok": True}
+
+    nav = MetaAdsUiNavigator(_Ch18Mgr(_Ch18Page()))
+    res = asyncio.run(nav.inspect_commerce_manager_catalogs("meta_ch18", "1681207548938914"))
+    assert res["bm_id"] == "1681207548938914"
+    assert res["has_catalog_ui"] is True
+    assert "1444349352681582" in res["commerce_account_ids"]
+    assert res["catalogs"] == [{"name": "kola", "catalog_id": "561949692005977"}]
+
