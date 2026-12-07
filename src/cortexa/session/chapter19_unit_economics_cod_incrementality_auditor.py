@@ -588,6 +588,11 @@ class Chapter19UnitEconomicsCodIncrementalityAuditor:
                     f"CH19_HOLDOUT_PCT_INVALID: Conversion Lift RCT holdout "
                     f"{_q2(inp.holdout_pct)}% < 10.00% minimum."
                 )
+            elif inp.experiment_method == "geo_holdout" and inp.holdout_pct <= _ZERO:
+                findings.append(
+                    f"CH19_HOLDOUT_PCT_INVALID: Geo-Holdout holdout_pct must be > 0.00% "
+                    f"(got {_q2(inp.holdout_pct)}%)."
+                )
             min_days = (
                 _MIN_GEO_HOLDOUT_DAYS
                 if inp.experiment_method == "geo_holdout"
@@ -624,7 +629,7 @@ class Chapter19UnitEconomicsCodIncrementalityAuditor:
         holdout_valid = (
             inp.holdout_pct >= _MIN_RCT_HOLDOUT_PCT
             if inp.experiment_method == "conversion_lift_rct"
-            else inp.holdout_impressions_zero_verified
+            else (inp.holdout_pct > _ZERO and inp.holdout_impressions_zero_verified)
         )
         statistically_powered = (
             inp.experiment_method != "none"
@@ -700,10 +705,10 @@ class Chapter19UnitEconomicsCodIncrementalityAuditor:
                 )
             if inp.channel_shares_pct:
                 shares_sum = _q2(sum(inp.channel_shares_pct.values(), _ZERO))
-                if shares_sum > Decimal("105.00"):
+                if shares_sum < Decimal("95.00") or shares_sum > Decimal("105.00"):
                     findings.append(
                         f"CH19_HDYHAU_SHARES_SUM_INVALID: HDYHAU channel shares sum to "
-                        f"{shares_sum}% (> 105.00%)."
+                        f"{shares_sum}% (expected 95.00%-105.00%)."
                     )
 
         triangulation_ok = inp.paid_channels_count < 2 or (

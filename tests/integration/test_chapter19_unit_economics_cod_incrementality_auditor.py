@@ -366,6 +366,25 @@ def test_ch19_edge_cases_inf_nan_and_arch_gate() -> None:
     )
     assert under_holdout.statistically_powered is False
 
+    zero_geo_holdout = auditor.audit_incrementality_lift(
+        IncrementalityLiftInput(
+            experiment_method="geo_holdout",
+            holdout_pct=Decimal("0.00"),
+            test_duration_days=21,
+        )
+    )
+    assert zero_geo_holdout.passed is False
+    assert zero_geo_holdout.statistically_powered is False
+    assert "CH19_HOLDOUT_PCT_INVALID" in "\n".join(zero_geo_holdout.findings)
+
+    under_sum_shares = auditor.audit_cross_channel_attribution(
+        CrossChannelAttributionInput(
+            channel_shares_pct={"meta": Decimal("30.00"), "google": Decimal("20.00")}
+        )
+    )
+    assert under_sum_shares.passed is False
+    assert "CH19_HDYHAU_SHARES_SUM_INVALID" in "\n".join(under_sum_shares.findings)
+
     repo_root = Path(__file__).resolve().parents[2]
     src_root = repo_root / "src" / "cortexa"
     gate = ArchitectureAndAntiGamingGate(src_root)
