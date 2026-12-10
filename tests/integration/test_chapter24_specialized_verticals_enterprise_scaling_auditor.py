@@ -480,3 +480,90 @@ def test_ch24_web_gemini_review_bug_fixes() -> None:
     rep = auditor.audit(Chapter24SpecializedVerticalsInput(ad_account_id="act_ch24_alias"))
     assert rep.overall_passed is True
 
+    # 6. Adversarial fail-closed probes (24.1–24.6)
+    r_pos = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            local_pos_capi=LocalPosCapiInput(
+                upload_delay_hours=48,
+                match_rate_pct=Decimal("69.995"),
+            ),
+        )
+    )
+    assert r_pos.overall_passed is False
+    assert r_pos.scaling_blocked is True
+    assert r_pos.local_pos_capi is not None
+    assert "69.99%" in "\n".join(r_pos.local_pos_capi.findings)
+
+    r_cpas = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            collaborative_ads_cpas=CollaborativeAdsCpasInput(
+                sells_on_third_party_marketplace=True,
+                in_stock_sku_count=0,
+                purchase_roas_recorded=False,
+            ),
+        )
+    )
+    assert r_cpas.scaling_blocked is True
+
+    r_travel = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            specialized_catalog=SpecializedCatalogInput(
+                vertical_type="TRAVEL",
+                catalog_schema_type="TRAVEL",
+                pixel_content_type="hotel",
+                has_checkin_checkout_dates=False,
+                commerce_manager_red_errors=4,
+            ),
+        )
+    )
+    assert r_travel.scaling_blocked is True
+
+    r_b2b = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            b2b_abm_bridging=B2bAbmBridgingInput(
+                annual_contract_value_usd=Decimal("3000.00"),
+                broad_targeting_without_abm_or_bridge=False,
+                personal_email_phone_enriched=True,
+                seed_match_rate_pct=Decimal("64.995"),
+                utm_bridge_audience_active=False,
+            ),
+        )
+    )
+    assert r_b2b.scaling_blocked is True
+    assert r_b2b.b2b_abm_bridging is not None
+    assert "64.99%" in "\n".join(r_b2b.b2b_abm_bridging.findings)
+
+    r_ret = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            paid_retention_funnel=PaidRetentionFunnelInput(
+                cohort1_uses_hard_sales_pitch=True,
+                frequency_cap_7d=Decimal("5.50"),
+            ),
+        )
+    )
+    assert r_ret.scaling_blocked is True
+
+    r_mmm = auditor.run_audit(
+        Chapter24SpecializedVerticalsInput(
+            ad_account_id="act_315927032853094",
+            mmm_clean_room=MmmCleanRoomInput(
+                mmm_enabled=True,
+                historical_weeks=52,
+                is_privacy_regulated_enterprise=True,
+                data_clean_room_enrolled=False,
+                raw_pii_shared_directly_with_meta=True,
+            ),
+        )
+    )
+    assert r_mmm.scaling_blocked is True
+    assert r_mmm.mmm_clean_room is not None
+    mmm_codes = {f.split(":", 1)[0] for f in r_mmm.mmm_clean_room.findings}
+    assert "CH24_CLEAN_ROOM_RAW_PII_EXPOSED" in mmm_codes
+    assert "CH24_CLEAN_ROOM_NOT_ENROLLED" in mmm_codes
+    assert "CH24_MMM_INSUFFICIENT_HISTORICAL_WEEKS" in mmm_codes
+

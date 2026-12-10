@@ -222,3 +222,11 @@
   - **23.5–23.7**: Unmasked `CH23_ROUTING_PROMO_CODE_CHECKOUT_UNVERIFIED` (`if` instead of `elif`), added 3 reservation cap/sequence codes to `_RESERVATION_BLOCK_CODES`, and added `CH23_AD_LIBRARY_NO_EVERGREEN_WINNERS_ANALYZED`.
 - **Live Report**: `docs/ch23_live_audit_report.md`; **Tests**: `tests/integration/test_chapter23_modern_ai_attribution_creative_auditor.py` -> **8 passed**.
 - **Next Up**: Chapter 24.
+
+## Chapter 24 (Specialized Business Verticals & Enterprise Scaling, 24.1–24.6) — PASSED (50.0/50)
+- **Auditor Fixes (`chapter24_specialized_verticals_enterprise_scaling_auditor.py`)**:
+  - **24.1 & 24.4**: Added `_q2_floor()` (`ROUND_DOWN`) so `69.995% -> 69.99%` and `64.995% -> 64.99%` in messages; added POS SLA/match & B2B low-match/UTM-bridge codes to block sets.
+  - **24.2, 24.3 & 24.5**: Added CPAS 0-SKU/ROAS, Travel dates, Commerce red feed errors, Retention cohort1 hard pitch, and 7d frequency cap exceeded to `*_BLOCK_CODES`.
+  - **24.6**: Changed `elif` to `if` so `CH24_CLEAN_ROOM_RAW_PII_EXPOSED` never masks `CH24_CLEAN_ROOM_NOT_ENROLLED`; added `CH24_MMM_INSUFFICIENT_HISTORICAL_WEEKS` to `_MMM_CLEAN_ROOM_BLOCK_CODES`.
+- **Live Report**: `docs/ch24_live_audit_report.md`; **Tests**: `tests/integration/test_chapter24_specialized_verticals_enterprise_scaling_auditor.py` -> **9 passed in 0.57s**.
+- **Next Up**: Chapter 25 (Final Boss).

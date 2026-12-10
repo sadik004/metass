@@ -28,7 +28,7 @@ Strict engineering invariants:
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -134,12 +134,16 @@ _LOCAL_POS_BLOCK_CODES: FrozenSet[str] = frozenset(
         "CH24_LOCAL_POS_UNHASHED_PII",
         "CH24_LOCAL_POS_INVALID_ACTION_SOURCE",
         "CH24_LOCAL_POS_MISSING_EVENT_ID",
+        "CH24_LOCAL_POS_UPLOAD_DELAY_EXCEEDS_48H",
+        "CH24_LOCAL_POS_MATCH_RATE_BELOW_70",
     }
 )
 _CPAS_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH24_CPAS_TRAFFIC_OBJECTIVE_BLIND",
         "CH24_CPAS_SHARED_CATALOG_NOT_ACCEPTED",
+        "CH24_CPAS_ZERO_IN_STOCK_SKUS",
+        "CH24_CPAS_PURCHASE_ROAS_NOT_RECORDED",
     }
 )
 _VERTICAL_CATALOG_BLOCK_CODES: FrozenSet[str] = frozenset(
@@ -148,20 +152,27 @@ _VERTICAL_CATALOG_BLOCK_CODES: FrozenSet[str] = frozenset(
         "CH24_VERTICAL_CATALOG_MISSING_REQUIRED_COLUMNS",
         "CH24_VERTICAL_CATALOG_PIXEL_CONTENT_TYPE_MISMATCH",
         "CH24_VERTICAL_REAL_ESTATE_MISSING_HOUSING_CATEGORY",
+        "CH24_VERTICAL_TRAVEL_MISSING_CHECKIN_CHECKOUT_DATES",
+        "CH24_VERTICAL_CATALOG_DIAGNOSTICS_ERRORS",
     }
 )
 _B2B_ABM_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH24_B2B_ABM_BROAD_NO_FILTERING",
+        "CH24_B2B_ABM_CORPORATE_EMAIL_ONLY_LOW_MATCH",
+        "CH24_B2B_ABM_MISSING_UTM_BRIDGE_AUDIENCE",
     }
 )
 _RETENTION_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH24_RETENTION_COHORT_OVERLAP_EXCLUSION_MISSING",
+        "CH24_RETENTION_COHORT1_HARD_SALES_PITCH",
+        "CH24_RETENTION_FREQUENCY_CAP_EXCEEDED",
     }
 )
 _MMM_CLEAN_ROOM_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
+        "CH24_MMM_INSUFFICIENT_HISTORICAL_WEEKS",
         "CH24_MMM_MISSING_REQUIRED_COLUMNS",
         "CH24_MMM_ROBYN_NRMSE_HIGH",
         "CH24_MMM_ROBYN_DECOMP_RSSD_HIGH",
@@ -192,6 +203,11 @@ def _validate_non_empty_str(value: str) -> str:
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(_Q2, rounding=ROUND_HALF_UP)
+
+
+def _q2_floor(val: Decimal) -> Decimal:
+    """Truncate to 2 decimals so 69.995% / 64.995% never round up into passing thresholds in messages."""
+    return val.quantize(_Q2, rounding=ROUND_DOWN)
 
 
 def _q4(val: Decimal) -> Decimal:
@@ -502,7 +518,11 @@ class Chapter24SpecializedVerticalsAuditor:
             )
             recs.append("Automate daily or real-time webhook POS CAPI sync within 24-48 hours of checkout.")
 
-        match_rate = _q2(inp.match_rate_pct)
+        match_rate = (
+            _q2_floor(inp.match_rate_pct)
+            if inp.match_rate_pct < _POS_MIN_MATCH_RATE_PCT
+            else _q2(inp.match_rate_pct)
+        )
         if inp.match_rate_pct < _POS_MIN_MATCH_RATE_PCT:
             findings.append(
                 f"CH24_LOCAL_POS_MATCH_RATE_BELOW_70: Offline POS match rate {match_rate}% is below 70.00% minimum."
@@ -677,8 +697,13 @@ class Chapter24SpecializedVerticalsAuditor:
                 )
 
             if not inp.personal_email_phone_enriched or inp.seed_match_rate_pct < _B2B_MIN_ENRICHED_MATCH_RATE_PCT:
+                display_match = (
+                    _q2_floor(inp.seed_match_rate_pct)
+                    if inp.seed_match_rate_pct < _B2B_MIN_ENRICHED_MATCH_RATE_PCT
+                    else match_rate
+                )
                 findings.append(
-                    f"CH24_B2B_ABM_CORPORATE_EMAIL_ONLY_LOW_MATCH: Enriched={inp.personal_email_phone_enriched}, match_rate={match_rate}% (< 65.00% target)."
+                    f"CH24_B2B_ABM_CORPORATE_EMAIL_ONLY_LOW_MATCH: Enriched={inp.personal_email_phone_enriched}, match_rate={display_match}% (< 65.00% target)."
                 )
                 recs.append(
                     "Enrich corporate ABM lists with personal emails and phone numbers to reach 65%-80%+ Meta match rate."
@@ -819,7 +844,7 @@ class Chapter24SpecializedVerticalsAuditor:
             recs.append(
                 "Stop direct raw PII sharing and enroll in Meta Advanced Analytics (Data Clean Room)."
             )
-        elif inp.is_privacy_regulated_enterprise and not inp.data_clean_room_enrolled:
+        if inp.is_privacy_regulated_enterprise and not inp.data_clean_room_enrolled:
             findings.append(
                 "CH24_CLEAN_ROOM_NOT_ENROLLED: Privacy-regulated enterprise is not enrolled in Meta Advanced Analytics (Data Clean Room)."
             )
