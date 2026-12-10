@@ -2139,3 +2139,52 @@ class MetaAdsUiNavigator:
             "special_ad_categories_snippet": snippet,
             "close_result": close_res,
         }
+
+    async def inspect_adset_delivery_and_languages(
+        self,
+        session_id: str,
+        *,
+        campaign_name: str | None = None,
+        timeout_ms: int = 20000,
+        max_chars: int = 320,
+    ) -> dict[str, Any]:
+        """Inspect Ad Set Budget scheduling, Locations, and Ad Languages read-only using exact heading matches."""
+        open_res = await self.open_campaign_edit_drawer(
+            session_id,
+            campaign_name=campaign_name,
+            wait_card_texts=("Campaign name", "Campaign bid strategy", "Special Ad Categories"),
+            timeout_ms=timeout_ms,
+        )
+        if not open_res.get("ok"):
+            return {"ok": False, "open_result": open_res, "close_result": None}
+
+        page = self._page(session_id)
+        budget_scheduling = ""
+        locations = ""
+        languages = ""
+        close_res: dict[str, Any] | None = None
+        try:
+            await self.switch_to_adset_panel(session_id)
+            await self.scroll_drawer_to_text(session_id, "Budget scheduling", exact=True)
+            budget_scheduling = await self._extract_card_snippet(
+                page, "Budget scheduling", exact=True, max_chars=max_chars
+            )
+            await self.scroll_drawer_to_text(session_id, "Locations", exact=True)
+            locations = await self._extract_card_snippet(
+                page, "Locations", exact=True, max_chars=max_chars
+            )
+            await self.switch_to_ad_panel(session_id)
+            await self.scroll_drawer_to_text(session_id, "Languages", exact=True)
+            languages = await self._extract_card_snippet(
+                page, "Languages", exact=True, max_chars=max_chars
+            )
+        finally:
+            close_res = await self.close_edit_drawer_cleanly(session_id)
+
+        return {
+            "ok": bool(locations or languages or budget_scheduling),
+            "budget_scheduling": budget_scheduling,
+            "locations": locations,
+            "languages": languages,
+            "close_result": close_res,
+        }

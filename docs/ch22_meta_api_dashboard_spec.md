@@ -1,14 +1,4 @@
-Google Docs
-
-Let Gemini share info to complete your task?
-
-Tool: Call
-Document id: 1yHeGbUpigwIUh3wXim1IebK8CkLEH5czQNS2CdEGdOY
-Query: Append the following Chapter 22 specification cleanly to the VERY END of the document, preserving all existing content above it without modifying or deleting anything. Use clean heading hierarchy (Heading 1 for the Chapter 22 title, Heading 2 for 22.0 through 22.5, a clean table for 22.0, and clean formatted code block or monospace text for CHAPTER_DIAGNOSTIC_REGISTRY["chapter_22"]).
-
-Content to append:
-
-Standalone Meta Ads API Diagnostic Dashboard — Chapter 22 Spec (Sections 22.1–22.5)
+# Standalone Meta Ads API Diagnostic Dashboard — Chapter 22 Spec (Sections 22.1–22.5)
 
 Architecture Track: Track 2 — Pure FastAPI + Official Meta Marketing API v27.0 + Shopify/Slack Webhook Connectors + Button-Driven Diagnostic UI (100% Pure Meta Graph API, Zero MCP, Zero Browser Automation in SaaS Runtime, Zero Unapproved Mutations).
 
