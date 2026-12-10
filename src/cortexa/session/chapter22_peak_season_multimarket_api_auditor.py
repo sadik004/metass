@@ -98,6 +98,7 @@ _PEAK_BLOCK_CODES = frozenset(
         "CH22_PEAK_BUDGET_SCHEDULING_MISSING",
         "CH22_PEAK_ADS_NOT_PREAPPROVED_48H",
         "CH22_PEAK_BID_CAP_NOT_RELAXED",
+        "CH22_PEAK_BID_CAP_OVER_RELAXED",
         "CH22_PEAK_PACING_MONITORING_STALE",
     }
 )
@@ -105,7 +106,10 @@ _MULTIMARKET_BLOCK_CODES = frozenset(
     {
         "CH22_MULTIMARKET_TIER_MIXED_IN_ADSET",
         "CH22_MULTIMARKET_USA_NOT_STANDALONE",
+        "CH22_MULTIMARKET_UNKNOWN_TIER_MIX_RISK",
         "CH22_MULTIMARKET_SPEND_SKEW_DOMINANCE",
+        "CH22_MULTIMARKET_DYNAMIC_LANGUAGE_DISABLED",
+        "CH22_MULTIMARKET_LOCALIZED_CURRENCY_VAT_MISSING",
         "CH22_MULTIMARKET_CAPI_CURRENCY_MISMATCH",
         "CH22_MULTIMARKET_LANGUAGE_TEXT_TRUNCATED",
     }
@@ -115,7 +119,9 @@ _API_AUTOMATION_BLOCK_CODES = frozenset(
         "CH22_API_SYSTEM_USER_TOKEN_MISSING",
         "CH22_API_REQUIRED_SCOPES_MISSING",
         "CH22_API_LOW_INVENTORY_ADS_STILL_ACTIVE",
+        "CH22_API_INVENTORY_AUTOPAUSE_MISSING",
         "CH22_API_RATE_LIMIT_POLL_TOO_FAST",
+        "CH22_API_POLL_INTERVAL_TOO_SLOW",
     }
 )
 _CRISIS_BLOCK_CODES = frozenset(
@@ -123,6 +129,11 @@ _CRISIS_BLOCK_CODES = frozenset(
         "CH22_CRISIS_SITE_BROKEN_ADS_STILL_ACTIVE",
         "CH22_CRISIS_FLAGGED_URL_ADS_ACTIVE",
         "CH22_CRISIS_UNRESOLVED_ACTIVE_BLEED",
+        "CH22_CRISIS_CONNECT_RATE_LOW",
+        "CH22_CRISIS_TOXIC_COMMENTS_UNHIDDEN",
+        "CH22_CRISIS_OVERLAPPING_ADSETS_ACTIVE",
+        "CH22_CRISIS_SENSITIVE_URL_PARAMS_PRESENT",
+        "CH22_CRISIS_RECOVERY_LAUNCH_INCOMPLETE",
         "CH22_CRISIS_POST_MORTEM_GUARDRAIL_MISSING",
     }
 )
@@ -450,6 +461,12 @@ class Chapter22PeakSeasonMultimarketApiAuditor:
                     f"CH22_MULTIMARKET_TIER_MIXED_IN_ADSET: Ad set '{group.adset_name}' mixes "
                     f"CPM tiers {tiers}; separate Tier 1A / 1B / 2 / 3 to prevent cheap-CPM spend drain."
                 )
+            elif "UNKNOWN_TIER" in tiers and len(unique_countries) > 1:
+                tier_isolation_clean = False
+                findings.append(
+                    f"CH22_MULTIMARKET_UNKNOWN_TIER_MIX_RISK: Ad set '{group.adset_name}' mixes "
+                    f"unmapped countries {sorted(unique_countries)}; isolate unknown-CPM markets until verified."
+                )
 
             if (
                 len(unique_countries) > 1
@@ -511,12 +528,12 @@ class Chapter22PeakSeasonMultimarketApiAuditor:
             else _q2(_ZERO)
         )
         hook_rate_pct = (
-            _q2((Decimal(inp.video_3_sec_views) / Decimal(inp.video_impressions)) * _HUNDRED)
+            min(_q2(_HUNDRED), _q2((Decimal(inp.video_3_sec_views) / Decimal(inp.video_impressions)) * _HUNDRED))
             if inp.video_impressions > 0
             else _q2(_ZERO)
         )
         hold_rate_pct = (
-            _q2((Decimal(inp.video_thruplay_views) / Decimal(inp.video_3_sec_views)) * _HUNDRED)
+            min(_q2(_HUNDRED), _q2((Decimal(inp.video_thruplay_views) / Decimal(inp.video_3_sec_views)) * _HUNDRED))
             if inp.video_3_sec_views > 0
             else _q2(_ZERO)
         )
@@ -631,6 +648,7 @@ class Chapter22PeakSeasonMultimarketApiAuditor:
                         "within first 10 minutes of zero-sale spend."
                     )
                 if inp.connect_rate_pct < _CONNECT_RATE_MIN_PCT:
+                    triage_complete = False
                     findings.append(
                         f"CH22_CRISIS_CONNECT_RATE_LOW: Connect Rate {_q2(inp.connect_rate_pct)}% "
                         "< 70% indicates landing page/tracking drop-off."

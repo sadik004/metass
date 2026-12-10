@@ -205,3 +205,12 @@
   - Added `click_locator()` (`_human_box_point` + `_mgr._async_click`), multi-anchor `open_campaign_edit_drawer(wait_card_texts=...)`, and 1-call read-only parsers: `inspect_billing_hub()`, `inspect_business_support_home()`, and `inspect_special_ad_categories()` (verified live on `act_315927032853094` in 28s).
 - **Live Report**: `docs/ch21_live_audit_report.md`; **Tests**: `tests/integration/test_chapter21_governance_cfs_privacy_billing_auditor.py` -> **6 passed in 1.02s**.
 - **Next Up**: Chapter 22.
+
+## Chapter 22 (Peak Season, Multi-Market, Marketing API & Crisis Playbook, 22.1–22.4) — PASSED (50.0/50)
+- **Auditor Fixes (`chapter22_peak_season_multimarket_api_auditor.py`)**:
+  - **22.1**: Added `CH22_PEAK_BID_CAP_OVER_RELAXED` to `_PEAK_BLOCK_CODES`.
+  - **22.2**: Added `CH22_MULTIMARKET_UNKNOWN_TIER_MIX_RISK` when unmapped countries mix in an ad set + added localization blockers to `_MULTIMARKET_BLOCK_CODES`.
+  - **22.3**: Clamped `hook_rate_pct` / `hold_rate_pct` to `_q2(Decimal("100"))` on denominator anomaly + added `CH22_API_INVENTORY_AUTOPAUSE_MISSING` & `CH22_API_POLL_INTERVAL_TOO_SLOW` to `_API_AUTOMATION_BLOCK_CODES`.
+  - **22.4**: Set `triage_complete=False` on `CH22_CRISIS_CONNECT_RATE_LOW` + added 5 unresolved crisis triage codes to `_CRISIS_BLOCK_CODES`.
+- **Live Report**: `docs/ch22_live_audit_report.md`; **Tests**: `tests/integration/test_chapter22_peak_season_multimarket_api_auditor.py` -> **7 passed**.
+- **Next Up**: Chapter 23.

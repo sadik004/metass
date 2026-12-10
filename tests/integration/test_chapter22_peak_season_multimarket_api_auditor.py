@@ -415,7 +415,7 @@ def test_ch22_web_gemini_review_bug_fixes() -> None:
     assert cpm_default.passed is False
     assert cpm_default.triage_complete is False
 
-    # 4. Over-relaxed cap headroom sets cap_headroom_calibrated=False
+    # 4. Over-relaxed cap headroom sets cap_headroom_calibrated=False & blocks scaling
     over_relaxed = auditor.audit_peak_season(
         PeakSeasonEngineeringInput(
             uses_bid_or_cost_cap=True,
@@ -424,3 +424,81 @@ def test_ch22_web_gemini_review_bug_fixes() -> None:
     )
     assert over_relaxed.passed is False
     assert over_relaxed.cap_headroom_calibrated is False
+
+    # 5. Adversarial fail-closed probes (22.1–22.4)
+    r_cap_50 = auditor.run_audit(
+        Chapter22PeakSeasonMultimarketApiInput(
+            ad_account_id="act_315927032853094",
+            peak_season=PeakSeasonEngineeringInput(
+                is_peak_window_active_or_upcoming=True,
+                uses_bid_or_cost_cap=True,
+                cap_headroom_relaxation_pct=Decimal("50.00"),
+                sale_ads_preapproved_paused=True,
+                hours_before_sale_verified=48,
+                budget_scheduling_configured=True,
+                t14_retargeting_ramp_pct=Decimal("25.00"),
+                pacing_inventory_check_interval_hours=4,
+            ),
+        )
+    )
+    assert r_cap_50.scaling_blocked is True
+
+    r_unknown_mix = auditor.run_audit(
+        Chapter22PeakSeasonMultimarketApiInput(
+            ad_account_id="act_315927032853094",
+            multi_market=MultiMarketScalingInput(
+                adset_groups=(
+                    AdSetMarketGroupInput(
+                        adset_name="Unmapped_Mix",
+                        countries=("JP", "BR"),
+                        top_country_spend_share_pct=Decimal("60.00"),
+                    ),
+                ),
+            ),
+        )
+    )
+    assert r_unknown_mix.overall_passed is False
+    assert r_unknown_mix.scaling_blocked is True
+
+    r_clamp = auditor.audit_marketing_api_automation(
+        MarketingApiAutomationInput(
+            monthly_spend_usd=Decimal("25000.00"),
+            video_impressions=1000,
+            video_3_sec_views=1500,
+            video_thruplay_views=2000,
+        )
+    )
+    assert r_clamp.hook_rate_pct == Decimal("100")
+    assert r_clamp.hold_rate_pct == Decimal("100")
+
+    r_api_missing = auditor.run_audit(
+        Chapter22PeakSeasonMultimarketApiInput(
+            ad_account_id="act_315927032853094",
+            marketing_api_automation=MarketingApiAutomationInput(
+                monthly_spend_usd=Decimal("25000.00"),
+                system_user_token_configured=True,
+                token_never_expires=True,
+                token_has_ads_read=True,
+                token_has_ads_management=True,
+                inventory_auto_pause_workflow_active=False,
+                api_poll_interval_minutes=120,
+            ),
+        )
+    )
+    assert r_api_missing.scaling_blocked is True
+
+    r_connect_low = auditor.run_audit(
+        Chapter22PeakSeasonMultimarketApiInput(
+            ad_account_id="act_315927032853094",
+            emergency_crisis=EmergencyCrisisPlaybookInput(
+                crisis_type="SPEND_NO_SALES",
+                checkout_broken_on_mobile_test=False,
+                testing_ads_paused_or_cut_50pct=True,
+                connect_rate_pct=Decimal("55.00"),
+                cost_cap_applied_on_recovery=True,
+            ),
+        )
+    )
+    assert r_connect_low.scaling_blocked is True
+    assert r_connect_low.emergency_crisis_audit is not None
+    assert r_connect_low.emergency_crisis_audit.triage_complete is False
