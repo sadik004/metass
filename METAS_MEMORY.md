@@ -1,7 +1,7 @@
 # `metas` ("Meta Hospital") Persistent Memory & Checkpoint
 
 > **Last Updated**: 2026-12-02 02:03 (+06:00)
-> **Web Gemini Pinned Chat**: `https://gemini.google.com/app/ea5aa63620ca7931` (`amnejinuta@gmail.com`)
+> **Web Gemini Pinned Chat**: `https://gemini.google.com/app/ea5aa63620ca7931` (`<redacted>`)
 > **CDP Endpoint**: `http://127.0.0.1:9224` (`session_id="default"`)
 > **Status**: **COMPLETE (Q 20/20)** — All 13 core modules, executive report, operator skill, `CORTEXA_MCP_PROFILE=metas` (`core_chars=9247 <= 9500`), and **10/10 integration + `arch_gate` tests PASSED**.
 
