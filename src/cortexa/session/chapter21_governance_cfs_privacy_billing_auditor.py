@@ -25,7 +25,7 @@ Strict engineering invariants:
 """
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from typing import List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -64,6 +64,7 @@ _CFS_BLOCK_CODES = frozenset(
         "CH21_CFS_DELIVERY_PENALTY",
         "CH21_CFS_BELOW_2_5_ACTION_REQUIRED",
         "CH21_CFS_RECOVERY_PROTOCOL_INCOMPLETE",
+        "CH21_CFS_CPM_INFLATION_CONFIRMED",
     }
 )
 _PRIVACY_BLOCK_CODES = frozenset(
@@ -72,6 +73,7 @@ _PRIVACY_BLOCK_CODES = frozenset(
         "CH21_GDPR_CMP_OR_GTM_MISSING",
         "CH21_GDPR_CONSENT_SIGNALS_NOT_ENFORCED",
         "CH21_CCPA_LDU_MISSING_ON_OPTOUT",
+        "CH21_CCPA_REGION_PRIVACY_DISABLED",
         "CH21_LDU_OVER_APPLIED_NON_REGULATED",
     }
 )
@@ -81,14 +83,17 @@ _SPECIAL_AD_BLOCK_CODES = frozenset(
         "CH21_SPECIAL_AD_STANDARD_LOOKALIKE_USED",
         "CH21_SPECIAL_AD_DEMOGRAPHIC_UNLOCKED",
         "CH21_SPECIAL_AD_RADIUS_TOO_SMALL",
+        "CH21_SPECIAL_AD_RADIUS_MISSING",
     }
 )
 _BILLING_BLOCK_CODES = frozenset(
     {
         "CH21_BM_NOT_CLIENT_OWNED",
         "CH21_ASSETS_NOT_IN_CLIENT_BM",
+        "CH21_BUSINESS_INFO_UNVERIFIED",
         "CH21_PAYMENT_FAILED_ACTIVE_DISRUPTION",
         "CH21_BACKUP_PAYMENT_METHOD_MISSING",
+        "CH21_BANK_FACEBK_PREAPPROVAL_MISSING",
         "CH21_TIMEZONE_MISMATCH",
         "CH21_CURRENCY_MISMATCH",
     }
@@ -97,6 +102,11 @@ _BILLING_BLOCK_CODES = frozenset(
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(_Q2, rounding=ROUND_HALF_UP)
+
+
+def _q2_floor(val: Decimal) -> Decimal:
+    """Truncate to 2 decimals so boundary values like 2.995 never round up into 3.00 HEALTHY."""
+    return val.quantize(_Q2, rounding=ROUND_DOWN)
 
 
 def _norm_upper(val: str) -> str:
@@ -287,7 +297,7 @@ class Chapter21GovernanceCfsPrivacyBillingAuditor:
         self, inp: CustomerFeedbackScoreInput
     ) -> CustomerFeedbackScoreAuditDTO:
         findings: List[str] = []
-        score = _q2(inp.cfs_score)
+        score = _q2_floor(inp.cfs_score)
 
         if score < _CFS_BAN_THRESHOLD:
             tier: Literal["HEALTHY", "WARNING_ZONE", "DELIVERY_PENALTY", "BANNED"] = "BANNED"
@@ -445,15 +455,20 @@ class Chapter21GovernanceCfsPrivacyBillingAuditor:
                 "CH21_SPECIAL_AD_DEMOGRAPHIC_UNLOCKED: Special Ad Category Ad Set must lock Age 18-65+ and Gender All."
             )
 
-        radius_ok = True
-        if inp.targeting_radius_miles is not None and inp.targeting_radius_miles < _MIN_RADIUS_MILES:
-            radius_ok = False
-        if inp.targeting_radius_km is not None and inp.targeting_radius_km < _MIN_RADIUS_KM:
-            radius_ok = False
-        if not radius_ok:
+        if inp.targeting_radius_miles is None and inp.targeting_radius_km is None:
             findings.append(
-                "CH21_SPECIAL_AD_RADIUS_TOO_SMALL: Minimum targeting radius is 15 miles / 25 km."
+                "CH21_SPECIAL_AD_RADIUS_MISSING: Targeting radius must be explicitly provided (>= 15 miles / 25 km) for Special Ad Categories."
             )
+        else:
+            radius_ok = True
+            if inp.targeting_radius_miles is not None and inp.targeting_radius_miles < _MIN_RADIUS_MILES:
+                radius_ok = False
+            if inp.targeting_radius_km is not None and inp.targeting_radius_km < _MIN_RADIUS_KM:
+                radius_ok = False
+            if not radius_ok:
+                findings.append(
+                    "CH21_SPECIAL_AD_RADIUS_TOO_SMALL: Minimum targeting radius is 15 miles / 25 km."
+                )
 
         if inp.uses_standard_lookalike:
             findings.append(

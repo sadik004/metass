@@ -193,3 +193,15 @@
   - **11.5 Mobile UX**: Propagated `passed_checks_count < 7` into `run_audit().scaling_blocked = True` even when `pagespeed_lcp_seconds` is `None`.
 - **Reports & Track 2 Spec**: `docs/ch11_live_audit_report.md` & `docs/ch11_meta_api_dashboard_spec.md` synced to `G:\My Drive\Meta\Automata`.
 - **Next Up**: Chapter 12.
+
+## Chapter 21 (System Governance, CFS, Privacy/LDU, Special Ad Categories & Billing, 21.1–21.4) — PASSED (50.0/50) + Engine Upgrades
+- **Auditor Fixes (`chapter21_governance_cfs_privacy_billing_auditor.py`)**:
+  - **21.1**: Added `_q2_floor()` (`ROUND_DOWN`) so `2.995` floors to `2.99` (`WARNING_ZONE`) instead of rounding up to `3.00 HEALTHY`; added `CH21_CFS_CPM_INFLATION_CONFIRMED` to `_CFS_BLOCK_CODES`.
+  - **21.2**: Added `CH21_CCPA_REGION_PRIVACY_DISABLED` to `_PRIVACY_BLOCK_CODES`.
+  - **21.3**: Added `CH21_SPECIAL_AD_RADIUS_MISSING` to `_SPECIAL_AD_BLOCK_CODES` and enforced fail-closed check when `category_required=True` and both `targeting_radius_miles` & `targeting_radius_km` are `None`.
+  - **21.4**: Added `CH21_BUSINESS_INFO_UNVERIFIED` & `CH21_BANK_FACEBK_PREAPPROVAL_MISSING` to `_BILLING_BLOCK_CODES`.
+- **Engine & Anti-Bot Learnings Added to `MetaAdsUiNavigator` (`meta_ads_ui_navigator.py`)**:
+  - Added `safe_body_text(..., wait_for_text=...)` (null-safe `document.body.innerText` + SPA target-anchor wait so left-rail hydration never triggers premature empty parses).
+  - Added `click_locator()` (`_human_box_point` + `_mgr._async_click`), multi-anchor `open_campaign_edit_drawer(wait_card_texts=...)`, and 1-call read-only parsers: `inspect_billing_hub()`, `inspect_business_support_home()`, and `inspect_special_ad_categories()` (verified live on `act_315927032853094` in 28s).
+- **Live Report**: `docs/ch21_live_audit_report.md`; **Tests**: `tests/integration/test_chapter21_governance_cfs_privacy_billing_auditor.py` -> **6 passed in 1.02s**.
+- **Next Up**: Chapter 22.

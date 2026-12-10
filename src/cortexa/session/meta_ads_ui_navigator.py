@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import logging
 import os
 import random
+import re
 from typing import Any, Literal, Protocol
 
 try:
@@ -173,83 +174,173 @@ class MetaAdsUiNavigator:
 
         raise RuntimeError("Create dialog detected, but no visible Cancel/Close control found.")
 
+    async def safe_body_text(
+        self,
+        session_id: str,
+        timeout_s: float = 12.0,
+        *,
+        min_chars: int = 20,
+        wait_for_text: str | None = None,
+        poll_interval_s: float = 0.25,
+    ) -> str:
+        """Wait for SPA hydration and return null-safe ``document.body.innerText``."""
+        page = self._page(session_id)
+        deadline = asyncio.get_running_loop().time() + max(timeout_s, 0.5)
+        last_text = ""
+        anchor = wait_for_text.lower() if wait_for_text else None
+
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                raw = await page.evaluate(
+                    "() => (document.body && document.body.innerText) ? document.body.innerText : ''"
+                )
+            except PlaywrightError as exc:
+                logger.debug("safe_body_text evaluate retry (%s): %s", session_id, exc)
+                await asyncio.sleep(poll_interval_s)
+                continue
+
+            text = raw.strip() if isinstance(raw, str) else ""
+            if text:
+                last_text = text
+            if len(text) >= min_chars and (anchor is None or anchor in text.lower()):
+                return text
+            await asyncio.sleep(poll_interval_s)
+
+        return last_text
+
+    async def click_locator(
+        self,
+        session_id: str,
+        locator: Any,
+        label: str = "click",
+        *,
+        timeout_ms: int = 8000,
+    ) -> dict[str, Any]:
+        """Scroll a Playwright locator into view and click a human-offset point inside its box."""
+        try:
+            await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+            box = await locator.bounding_box(timeout=timeout_ms)
+        except PlaywrightError as exc:
+            logger.debug("click_locator bounding_box failed (%s, %s): %s", session_id, label, exc)
+            return {"ok": False, "label": label, "error": str(exc)}
+
+        if not box or box.get("width", 0.0) <= 0.0 or box.get("height", 0.0) <= 0.0:
+            return {"ok": False, "label": label, "error": "locator_bounding_box_unavailable"}
+
+        cx, cy = self._human_box_point(box)
+        result = await self._mgr._async_click(session_id, x=cx, y=cy, label=label)
+        return {
+            "ok": True,
+            "label": label,
+            "x": cx,
+            "y": cy,
+            "click_result": result,
+        }
+
     async def open_campaign_edit_drawer(
         self,
         session_id: str,
         *,
         campaign_name: str | None = None,
-        wait_card_text: str = "Campaign bid strategy",
+        wait_card_text: str | None = None,
+        wait_card_texts: Sequence[str] = (
+            "Campaign bid strategy",
+            "Special Ad Categories",
+            "Campaign name",
+        ),
         timeout_ms: int = 20000,
     ) -> dict[str, Any]:
-        """Select a campaign row checkbox, click Edit, and wait for skeleton card hydration."""
+        """Open a campaign's Edit drawer and succeed as soon as any anchor card hydrates."""
         page = self._page(session_id)
         await self.dismiss_create_view(session_id)
 
+        anchors: list[str] = []
+        if wait_card_text:
+            anchors.append(wait_card_text)
+        for text in wait_card_texts:
+            if text and text not in anchors:
+                anchors.append(text)
+        if not anchors:
+            anchors = ["Campaign bid strategy", "Special Ad Categories", "Campaign name"]
+
+        row_selected = False
         if campaign_name:
+            row_loc = page.get_by_text(campaign_name, exact=False).first
+            try:
+                if await row_loc.is_visible(timeout=3000):
+                    await row_loc.hover(timeout=3000)
+                    row_selected = True
+            except PlaywrightError as exc:
+                logger.debug("campaign_name hover fallback skipped (%s): %s", campaign_name, exc)
+
+        if not row_selected:
             checkbox_sel = (
                 f'[role="row"]:has-text("{campaign_name}") input[type="checkbox"], '
                 f'[role="row"]:has-text("{campaign_name}") [role="checkbox"]'
+                if campaign_name
+                else "input[type='checkbox']:not([aria-label*='all'])"
             )
-        else:
-            checkbox_sel = "input[type='checkbox']:not([aria-label*='all'])"
-
-        cb_loc = await self._first_visible(page, checkbox_sel)
-        if cb_loc is not None:
-            already_checked = await cb_loc.evaluate(
-                """(el) => Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'"""
-            )
-            if not already_checked:
-                await self._mgr._async_click(
-                    session_id,
-                    selector=checkbox_sel,
-                    label=f"CHECK: {campaign_name or 'Campaign row'}",
-                    timeout_ms=8000,
+            checkbox = await self._first_visible(page, checkbox_sel)
+            if checkbox is not None:
+                already_checked = await checkbox.evaluate(
+                    """(el) => Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'"""
                 )
-                await asyncio.sleep(0.35)
-            edit_selectors = (
-                '[role="button"]:has-text("Edit")',
-                'button:has-text("Edit")',
-                ':text-is("Edit")',
-            )
-        elif campaign_name:
-            # Virtualized Meta table fallback: hover entity name to reveal inline Edit link/button.
-            await self._mgr._async_hover(session_id, f':text-is("{campaign_name}")')
-            await asyncio.sleep(0.35)
-            edit_selectors = (
-                'a:has-text("Edit")',
-                '[role="link"]:has-text("Edit")',
-                '[role="button"]:has-text("Edit"):not([aria-disabled="true"])',
-                'button:has-text("Edit"):not([disabled])',
-            )
-        else:
-            raise RuntimeError(f"Visible campaign checkbox not found for selector: {checkbox_sel}")
+                if not already_checked:
+                    await self.click_locator(session_id, checkbox, label="select_campaign_checkbox")
+                    await self._wait_dom_settled(page)
 
-        clicked_edit = False
-        for sel in edit_selectors:
-            if await self._has_visible(page, sel):
-                await self._mgr._async_click(
-                    session_id,
-                    selector=sel,
-                    label="CLICK: Edit drawer",
-                    timeout_ms=8000,
-                )
-                clicked_edit = True
+        edit_btn = await self._first_visible(
+            page,
+            "div[role='button']:has-text('Edit'), button:has-text('Edit'), a:has-text('Edit')",
+        )
+        if edit_btn is None:
+            return {
+                "ok": False,
+                "drawer_open": False,
+                "campaign_name": campaign_name,
+                "error": "edit_button_not_visible",
+            }
+
+        click_res = await self.click_locator(session_id, edit_btn, label="open_campaign_edit_drawer")
+        if not click_res.get("ok"):
+            return {
+                "ok": False,
+                "drawer_open": False,
+                "campaign_name": campaign_name,
+                "error": click_res.get("error", "edit_click_failed"),
+            }
+
+        deadline = asyncio.get_running_loop().time() + (max(timeout_ms, 1000) / 1000.0)
+        hydrated_anchor: str | None = None
+
+        while asyncio.get_running_loop().time() < deadline:
+            for anchor in anchors:
+                try:
+                    loc = page.get_by_text(anchor, exact=False).first
+                    if await loc.is_visible(timeout=250):
+                        hydrated_anchor = anchor
+                        break
+                except PlaywrightError as exc:
+                    logger.debug("Anchor visibility check retry (%s): %s", anchor, exc)
+            if hydrated_anchor is not None:
                 break
+            await asyncio.sleep(0.25)
 
-        if not clicked_edit:
-            raise RuntimeError("Could not locate visible toolbar 'Edit' button after selecting campaign.")
+        if hydrated_anchor is None:
+            return {
+                "ok": False,
+                "drawer_open": False,
+                "campaign_name": campaign_name,
+                "checked_anchors": anchors,
+                "error": "edit_drawer_hydration_timeout",
+            }
 
-        ready = await self._wait_for_visible_text(page, wait_card_text, timeout_ms=timeout_ms)
-        if not ready:
-            raise TimeoutError(
-                f"Campaign Edit drawer opened, but card text '{wait_card_text}' did not appear within {timeout_ms}ms."
-            )
-
+        await self._wait_dom_settled(page)
         return {
             "ok": True,
             "drawer_open": True,
             "campaign_name": campaign_name,
-            "hydrated_card_text": wait_card_text,
+            "hydrated_card_text": hydrated_anchor,
         }
 
     async def switch_to_adset_panel(
@@ -1898,3 +1989,153 @@ class MetaAdsUiNavigator:
         await page.mouse.click(tx, ty)
         await asyncio.sleep(2.0)
         return {"ok": True, "tab": tab, "label": target_label, "url": page.url}
+
+    async def inspect_billing_hub(
+        self,
+        session_id: str,
+        act_id: str,
+        *,
+        timeout_s: float = 15.0,
+    ) -> dict[str, Any]:
+        """Read-only parser for Meta Billing & Payments settings."""
+        numeric_id = act_id.removeprefix("act_").strip()
+        target_url = (
+            "https://business.facebook.com/latest/billing_hub/payment_settings/"
+            f"?payment_account_id={numeric_id}&asset_id={numeric_id}"
+        )
+        await self._mgr._async_navigate(session_id, target_url)
+        body = await self.safe_body_text(
+            session_id, timeout_s=timeout_s, wait_for_text="Currency"
+        )
+        page = self._page(session_id)
+
+        def _extract_field(pattern: str) -> str | None:
+            match = re.search(pattern, body, flags=re.IGNORECASE | re.MULTILINE)
+            if not match:
+                return None
+            value = match.group(1).strip()
+            return value if value else None
+
+        daily_limit = _extract_field(
+            r"Daily spending limit(?:\s*\([^)]*\))?\s*[:\n]+\s*([^\n]+)"
+        )
+        currency = _extract_field(r"Currency\s*[:\n]+\s*([^\n]+)")
+        business_name = _extract_field(r"Business name\s*[:\n]+\s*([^\n]+)")
+        address = _extract_field(r"Address\s*[:\n]+\s*([^\n]+)")
+        tax_id = _extract_field(r"Tax ID\s*[:\n]+\s*([^\n]+)")
+
+        no_methods = bool(
+            re.search(r"haven['’]t added any payment methods|no payment methods", body, re.IGNORECASE)
+        )
+        if no_methods:
+            payment_methods_count: int | None = 0
+        else:
+            card_hits = re.findall(
+                r"(?:Visa|Mastercard|American Express|Amex|PayPal)\s*[•*·-]{0,4}\s*\d{4}",
+                body,
+                flags=re.IGNORECASE,
+            )
+            payment_methods_count = len(card_hits) if card_hits else None
+
+        restriction_match = re.search(
+            r"([^\n]*(?:outside|restricted|cannot be used|not supported|temporarily unavailable)[^\n]*)",
+            body,
+            flags=re.IGNORECASE,
+        )
+        restriction_notice = restriction_match.group(1).strip() if restriction_match else None
+
+        return {
+            "ok": bool(body),
+            "act_id": f"act_{numeric_id}",
+            "url": page.url,
+            "currency": currency,
+            "daily_spending_limit": daily_limit,
+            "payment_methods_count": payment_methods_count,
+            "business_name": business_name,
+            "address": address,
+            "tax_id": tax_id,
+            "restriction_notice": restriction_notice,
+        }
+
+    async def inspect_business_support_home(
+        self,
+        session_id: str,
+        act_id: str,
+        *,
+        timeout_s: float = 15.0,
+        snippet_chars: int = 600,
+    ) -> dict[str, Any]:
+        """Read-only parser for Business Support Home account health and cases."""
+        numeric_id = act_id.removeprefix("act_").strip()
+        target_url = f"https://business.facebook.com/business-support-home/?asset_id={numeric_id}"
+        await self._mgr._async_navigate(session_id, target_url)
+        body = await self.safe_body_text(
+            session_id, timeout_s=timeout_s, wait_for_text="Your support cases"
+        )
+        page = self._page(session_id)
+
+        window_match = re.search(
+            r"Recent account issues[^\n]*\n\s*(?:In last \d+ days\s*)?\(([^)]+)\)",
+            body,
+            flags=re.IGNORECASE,
+        )
+        recent_issues_window = window_match.group(1).strip() if window_match else None
+        no_support_cases = bool(re.search(r"\bNo support cases\b", body, flags=re.IGNORECASE))
+
+        return {
+            "ok": bool(body),
+            "act_id": f"act_{numeric_id}",
+            "url": page.url,
+            "recent_issues_window": recent_issues_window,
+            "no_support_cases": no_support_cases,
+            "snippet": body[:snippet_chars],
+        }
+
+    async def inspect_special_ad_categories(
+        self,
+        session_id: str,
+        *,
+        campaign_name: str | None = None,
+        timeout_ms: int = 20000,
+        max_chars: int = 400,
+    ) -> dict[str, Any]:
+        """Open campaign edit drawer, inspect Special Ad Categories read-only, and close cleanly."""
+        open_res = await self.open_campaign_edit_drawer(
+            session_id,
+            campaign_name=campaign_name,
+            wait_card_texts=("Special Ad Categories", "Campaign bid strategy"),
+            timeout_ms=timeout_ms,
+        )
+        if not open_res.get("ok"):
+            return {
+                "ok": False,
+                "special_ad_categories_snippet": "",
+                "open_result": open_res,
+                "close_result": None,
+            }
+
+        page = self._page(session_id)
+        snippet = ""
+        close_res: dict[str, Any] | None = None
+        try:
+            await self.scroll_drawer_to_text(
+                session_id,
+                "Special Ad Categories",
+                exact=False,
+            )
+            snippet = await self._extract_card_snippet(
+                page,
+                "Special Ad Categories",
+                exact=False,
+                max_chars=max_chars,
+            )
+        finally:
+            close_res = await self.close_edit_drawer_cleanly(session_id)
+
+        return {
+            "ok": bool(snippet),
+            "campaign_name": campaign_name,
+            "hydrated_card_text": open_res.get("hydrated_card_text"),
+            "special_ad_categories_snippet": snippet,
+            "close_result": close_res,
+        }

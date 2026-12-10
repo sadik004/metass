@@ -297,6 +297,103 @@ def test_ch21_edge_cases_inf_nan_empty_and_arch_gate() -> None:
     assert over_declared.passed is False
     assert "CH21_SPECIAL_AD_CATEGORY_UNNECESSARILY_ENABLED" in "\n".join(over_declared.findings)
 
+    # 4. Adversarial probes (21.1 rounding & CPM inflation, 21.2 CCPA region privacy,
+    #    21.3 None radius, 21.4 unverified BM & bank pre-approval) must all fail-closed & block scaling
+    r_cfs_round = auditor.run_audit(
+        Chapter21GovernanceCfsPrivacyBillingInput(
+            ad_account_id="act_315927032853094",
+            customer_feedback=CustomerFeedbackScoreInput(
+                cfs_score=Decimal("2.995"),
+                days_since_last_cfs_audit=10,
+                exaggerated_claims_removed=True,
+                high_complaint_products_paused=True,
+                tracking_notifications_enabled=True,
+                happy_call_48h_enabled=True,
+            ),
+        )
+    )
+    assert r_cfs_round.overall_passed is False
+    assert r_cfs_round.customer_feedback_audit is not None
+    assert r_cfs_round.customer_feedback_audit.tier == "WARNING_ZONE"
+    assert str(r_cfs_round.customer_feedback_audit.cfs_score) == "2.99"
+
+    r_cfs_cpm = auditor.run_audit(
+        Chapter21GovernanceCfsPrivacyBillingInput(
+            ad_account_id="act_315927032853094",
+            customer_feedback=CustomerFeedbackScoreInput(
+                cfs_score=Decimal("2.75"),
+                days_since_last_cfs_audit=10,
+                cpm_current_usd=Decimal("24.00"),
+                cpm_baseline_usd=Decimal("10.00"),
+                exaggerated_claims_removed=True,
+                high_complaint_products_paused=True,
+                tracking_notifications_enabled=True,
+                happy_call_48h_enabled=True,
+            ),
+        )
+    )
+    assert r_cfs_cpm.scaling_blocked is True
+
+    r_ccpa = auditor.run_audit(
+        Chapter21GovernanceCfsPrivacyBillingInput(
+            ad_account_id="act_315927032853094",
+            privacy_ldu=PrivacyLduComplianceInput(
+                serves_eu_uk_gdpr=False,
+                serves_us_ccpa=True,
+                shopify_region_privacy_enabled=False,
+                ldu_mode="AUTO_GEO_0_0",
+                ca_opt_out_sends_ldu=True,
+                non_regulated_regions_ldu_active=False,
+            ),
+        )
+    )
+    assert r_ccpa.overall_passed is False
+    assert r_ccpa.scaling_blocked is True
+
+    r_radius_none = auditor.run_audit(
+        Chapter21GovernanceCfsPrivacyBillingInput(
+            ad_account_id="act_315927032853094",
+            special_ad_category=SpecialAdCategoryInput(
+                declared_vertical="HOUSING",
+                selected_special_ad_category="CREDIT",
+                targeting_radius_miles=None,
+                targeting_radius_km=None,
+                age_18_65_gender_all_locked=True,
+                uses_standard_lookalike=False,
+                uses_special_ad_audience=True,
+                special_ad_audience_seeded_with_qualified=True,
+                creative_led_filtering_enabled=True,
+                instant_form_conditional_logic_enabled=True,
+            ),
+        )
+    )
+    assert r_radius_none.overall_passed is False
+    assert r_radius_none.scaling_blocked is True
+    assert r_radius_none.special_ad_category_audit is not None
+    assert "CH21_SPECIAL_AD_RADIUS_MISSING" in "\n".join(r_radius_none.special_ad_category_audit.findings)
+
+    r_bank = auditor.run_audit(
+        Chapter21GovernanceCfsPrivacyBillingInput(
+            ad_account_id="act_315927032853094",
+            billing_bm_ownership=BillingBmOwnershipInput(
+                client_owns_verified_bm=True,
+                assets_in_client_bm=True,
+                agency_uses_partner_access=True,
+                business_info_verified=False,
+                valid_payment_methods_count=2,
+                backup_card_different_bank=True,
+                bank_preapproved_facebk_charges=False,
+                payment_failed_last_30d=False,
+                ad_account_timezone="Asia/Dhaka",
+                store_backend_timezone="Asia/Dhaka",
+                ad_account_currency="USD",
+                store_backend_currency="USD",
+            ),
+        )
+    )
+    assert r_bank.overall_passed is False
+    assert r_bank.scaling_blocked is True
+
     repo_root = Path(__file__).resolve().parents[2]
     src_root = repo_root / "src" / "cortexa"
     gate = ArchitectureAndAntiGamingGate(src_root)
