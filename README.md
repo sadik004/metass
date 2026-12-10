@@ -1,10 +1,10 @@
-# Meta Hospital (`metas`)
+# Metass
 
-![Meta Hospital Banner](assets/metas_banner.jpg)
+![Metass Banner](assets/metass_banner.svg)
 
 > **25-Chapter Fail-Closed Meta Ads Engineering Engine · Official Graph API `v27.0` · Mode A Human-Behavior Chrome CDP Navigator**
 
-`metas` is a production-grade Meta Ads diagnostic, auditing, and fail-closed treatment engine built with **pure `Decimal` arithmetic** (zero binary `float` drift), **Pydantic v2 immutable DTOs**, **5-Gate Fail-Closed Verification**, and **automated `arch_gate` enforcement**.
+`metass` is a production-grade Meta Ads diagnostic, auditing, and fail-closed treatment engine built with **pure `Decimal` arithmetic** (zero binary `float` drift), **Pydantic v2 immutable DTOs**, **5-Gate Fail-Closed Verification**, and **automated `arch_gate` enforcement**.
 
 ---
 
