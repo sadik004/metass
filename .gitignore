@@ -27,8 +27,9 @@ _syl_*
 _user_doc_check.txt
 _learned_skills/
 
-# OS / IDE
+# OS / IDE / Large Media
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+*.mp4
