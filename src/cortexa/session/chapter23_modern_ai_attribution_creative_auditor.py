@@ -19,7 +19,7 @@ Strict engineering invariants:
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_UP
 from typing import FrozenSet, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -42,6 +42,7 @@ _VBL_MAX_LOOKBACK_DAYS = 365
 
 # 23.3 Andromeda & Reels Safe Zone thresholds
 _ANDROMEDA_MIN_CONCEPTS = 12
+_ANDROMEDA_MAX_CONCEPTS = 25
 _REELS_MIN_TOP_PX = 250
 _REELS_MIN_BOTTOM_PX = 380
 _REELS_MIN_RIGHT_PX = 120
@@ -68,6 +69,7 @@ _ATTRIBUTION_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH23_ATTRIBUTION_LEAD_ALL_CONVERSIONS_INFLATION",
         "CH23_ATTRIBUTION_PURCHASE_FIRST_CONVERSION_UNDERCOUNT",
+        "CH23_ATTRIBUTION_CRM_LEAD_DISCREPANCY_EXCEEDS_5PCT",
     }
 )
 _VALUE_VBL_BLOCK_CODES: FrozenSet[str] = frozenset(
@@ -75,6 +77,7 @@ _VALUE_VBL_BLOCK_CODES: FrozenSet[str] = frozenset(
         "CH23_VBL_SEPARATE_ADSETS_LIQUIDITY_FRAGMENTED",
         "CH23_VALUE_RULE_INVALID_FOR_SPECIAL_AD_CATEGORY",
         "CH23_VBL_SEED_MISSING_NET_LTV_OR_CM2",
+        "CH23_VBL_SEED_INCLUDES_REFUNDS",
     }
 )
 _CREATIVE_BLOCK_CODES: FrozenSet[str] = frozenset(
@@ -87,7 +90,9 @@ _GENAI_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH23_GENAI_IMAGE_BACKGROUND_ENABLED",
         "CH23_GENAI_TEXT_COPY_SWAP_ENABLED",
+        "CH23_GENAI_AUTO_MUSIC_CLASHES_WITH_VOICEOVER",
         "CH23_OPPORTUNITY_SCORE_AUTO_APPLY_ALL_TRAP",
+        "CH23_OPPORTUNITY_SCORE_SPEND_SANDBOX_REC_APPLIED",
     }
 )
 _ROUTING_BLOCK_CODES: FrozenSet[str] = frozenset(
@@ -99,6 +104,9 @@ _RESERVATION_BLOCK_CODES: FrozenSet[str] = frozenset(
     {
         "CH23_RESERVATION_INVALID_OBJECTIVE",
         "CH23_RESERVATION_AUDIENCE_BELOW_200K",
+        "CH23_RESERVATION_FREQUENCY_CAP_MISSING",
+        "CH23_RESERVATION_FREQUENCY_CAP_BREACHED",
+        "CH23_RESERVATION_SEQUENCE_NEEDS_MIN_2_ADS",
         "CH23_RESERVATION_SEQUENCING_REQUIRES_RESERVATION_BUYING",
     }
 )
@@ -494,8 +502,13 @@ class Chapter23ModernAiAttributionCreativeAuditor:
         if inp.crm_unique_leads is not None and inp.ads_manager_reported_leads is not None:
             if inp.crm_unique_leads > 0:
                 diff = Decimal(abs(inp.ads_manager_reported_leads - inp.crm_unique_leads))
-                lead_discrepancy_pct = _q2((diff * _HUNDRED) / Decimal(inp.crm_unique_leads))
-                if lead_discrepancy_pct > _MAX_LEAD_DISCREPANCY_PCT:
+                raw_discrepancy = (diff * _HUNDRED) / Decimal(inp.crm_unique_leads)
+                lead_discrepancy_pct = (
+                    raw_discrepancy.quantize(_Q2, rounding=ROUND_UP)
+                    if raw_discrepancy > _MAX_LEAD_DISCREPANCY_PCT
+                    else _q2(raw_discrepancy)
+                )
+                if raw_discrepancy > _MAX_LEAD_DISCREPANCY_PCT:
                     findings.append(
                         f"CH23_ATTRIBUTION_CRM_LEAD_DISCREPANCY_EXCEEDS_5PCT: Ads Manager vs CRM "
                         f"unique leads discrepancy is {lead_discrepancy_pct}% (> 5.00%)."
@@ -609,6 +622,11 @@ class Chapter23ModernAiAttributionCreativeAuditor:
             findings.append(
                 f"CH23_ANDROMEDA_CREATIVE_DIVERSITY_LOW: {inp.distinct_psychological_concepts} "
                 f"distinct concepts (< {_ANDROMEDA_MIN_CONCEPTS} minimum for Andromeda retrieval)."
+            )
+        elif inp.distinct_psychological_concepts > _ANDROMEDA_MAX_CONCEPTS:
+            findings.append(
+                f"CH23_ANDROMEDA_CREATIVE_BLOAT_EXCEEDS_25: {inp.distinct_psychological_concepts} "
+                f"distinct concepts (> {_ANDROMEDA_MAX_CONCEPTS} cap fragments Andromeda learning)."
             )
 
         if not (inp.has_short_copy and inp.has_medium_bullet_copy and inp.has_long_story_copy):
@@ -735,10 +753,10 @@ class Chapter23ModernAiAttributionCreativeAuditor:
                     "CH23_ROUTING_PROMO_CODE_NOT_ATTACHED: Attach active discount promo code at "
                     "Ad Level > Destination > Promo codes for auto-apply at checkout."
                 )
-            elif not inp.promo_code_checkout_verified:
+            if not inp.promo_code_checkout_verified:
                 findings.append(
-                    "CH23_ROUTING_PROMO_CODE_CHECKOUT_UNVERIFIED: Promo code badge is attached "
-                    "but checkout auto-apply has not been verified."
+                    "CH23_ROUTING_PROMO_CODE_CHECKOUT_UNVERIFIED: Promo code checkout auto-apply "
+                    "has not been verified."
                 )
 
         if inp.mobile_page_load_seconds >= _SLOW_MOBILE_LOAD_SECONDS and not inp.instant_experience_enabled:
@@ -848,6 +866,12 @@ class Chapter23ModernAiAttributionCreativeAuditor:
                         f"'{ad.competitor_name}:{ad.ad_id}' ({ad.days_active}d active) is missing "
                         "required 5-point X-ray fields (3s hook, format, offer, LP URL, or EU DSA reach)."
                     )
+
+        if evergreen_count == 0:
+            findings.append(
+                "CH23_AD_LIBRARY_NO_EVERGREEN_WINNERS_ANALYZED: Zero 60+ day Evergreen winners "
+                "analyzed; complete 5-point X-ray on at least 1 active 60+ day winner."
+            )
 
         if inp.modular_concepts_created_for_sandbox < _MIN_MODULAR_SANDBOX_CONCEPTS:
             findings.append(

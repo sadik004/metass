@@ -214,3 +214,11 @@
   - **22.4**: Set `triage_complete=False` on `CH22_CRISIS_CONNECT_RATE_LOW` + added 5 unresolved crisis triage codes to `_CRISIS_BLOCK_CODES`.
 - **Live Report**: `docs/ch22_live_audit_report.md`; **Tests**: `tests/integration/test_chapter22_peak_season_multimarket_api_auditor.py` -> **7 passed**.
 - **Next Up**: Chapter 23.
+
+## Chapter 23 (2026 Modern Meta AI, Advanced Attribution & Creative Engineering, 23.1–23.7) — PASSED (50.0/50)
+- **Auditor Fixes (`chapter23_modern_ai_attribution_creative_auditor.py`)**:
+  - **23.1**: Unrounded `raw_discrepancy > 5.00%` check + `ROUND_UP` display (`5.001% -> 5.01%`) + `CH23_ATTRIBUTION_CRM_LEAD_DISCREPANCY_EXCEEDS_5PCT` in `_ATTRIBUTION_BLOCK_CODES`.
+  - **23.2–23.4**: Added `CH23_VBL_SEED_INCLUDES_REFUNDS`, `CH23_GENAI_AUTO_MUSIC_CLASHES_WITH_VOICEOVER`, `CH23_OPPORTUNITY_SCORE_SPEND_SANDBOX_REC_APPLIED` to block sets + `_ANDROMEDA_MAX_CONCEPTS = 25` (`CH23_ANDROMEDA_CREATIVE_BLOAT_EXCEEDS_25`).
+  - **23.5–23.7**: Unmasked `CH23_ROUTING_PROMO_CODE_CHECKOUT_UNVERIFIED` (`if` instead of `elif`), added 3 reservation cap/sequence codes to `_RESERVATION_BLOCK_CODES`, and added `CH23_AD_LIBRARY_NO_EVERGREEN_WINNERS_ANALYZED`.
+- **Live Report**: `docs/ch23_live_audit_report.md`; **Tests**: `tests/integration/test_chapter23_modern_ai_attribution_creative_auditor.py` -> **8 passed**.
+- **Next Up**: Chapter 24.

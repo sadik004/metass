@@ -504,3 +504,88 @@ def test_ch23_web_gemini_review_bug_fixes() -> None:
     assert "CH23_AD_LIBRARY_MODULAR_SANDBOX_CONCEPTS_BELOW_3" in {
         f.split(":", 1)[0] for f in lib_no_evergreen.findings
     }
+    assert "CH23_AD_LIBRARY_NO_EVERGREEN_WINNERS_ANALYZED" in {
+        f.split(":", 1)[0] for f in lib_no_evergreen.findings
+    }
+
+    # 8. Adversarial fail-closed probes (23.1–23.7)
+    r_lead_drift = auditor.audit(
+        Chapter23ModernAiAttributionCreativeInput(
+            ad_account_id="act_315927032853094",
+            incremental_attribution=IncrementalAttributionInput(
+                campaign_objective="LEADS",
+                conversion_event_type="Lead",
+                conversion_count_setting="FIRST_CONVERSION",
+                crm_unique_leads=100000,
+                ads_manager_reported_leads=105001,
+            ),
+        )
+    )
+    assert r_lead_drift.overall_passed is False
+    assert r_lead_drift.scaling_blocked is True
+
+    r_vbl_refund = auditor.audit(
+        Chapter23ModernAiAttributionCreativeInput(
+            ad_account_id="act_315927032853094",
+            value_rules_and_vbl=ValueRulesAndVblInput(
+                vbl_enabled=True,
+                vbl_seed_lookback_days=180,
+                vbl_seed_uses_net_ltv_or_cm2=True,
+                vbl_seed_excludes_refunds=False,
+            ),
+        )
+    )
+    assert r_vbl_refund.scaling_blocked is True
+
+    r_bloat = auditor.audit_andromeda_creative_library(
+        AndromedaCreativeLibraryInput(
+            distinct_psychological_concepts=40,
+            has_short_copy=True,
+            has_medium_bullet_copy=True,
+            has_long_story_copy=True,
+        )
+    )
+    assert r_bloat.passed is False
+    assert any("CH23_ANDROMEDA_CREATIVE_BLOAT_EXCEEDS_25" in f for f in r_bloat.findings)
+
+    r_genai = auditor.audit(
+        Chapter23ModernAiAttributionCreativeInput(
+            ad_account_id="act_315927032853094",
+            genai_and_opportunity_score=GenAiAndOpportunityScoreInput(
+                auto_music_enabled=True,
+                has_custom_voiceover_or_audio=True,
+                unfiltered_spend_or_sandbox_recs_applied=True,
+            ),
+        )
+    )
+    assert r_genai.scaling_blocked is True
+
+    r_promo = auditor.audit(
+        Chapter23ModernAiAttributionCreativeInput(
+            ad_account_id="act_315927032853094",
+            destination_routing=DestinationRoutingInput(
+                market_region="BD",
+                has_active_promo_code=True,
+                promo_code_attached_to_ad=False,
+                promo_code_checkout_verified=False,
+            ),
+        )
+    )
+    assert r_promo.scaling_blocked is True
+
+    r_res = auditor.audit(
+        Chapter23ModernAiAttributionCreativeInput(
+            ad_account_id="act_315927032853094",
+            reservation_and_sequencing=ReservationAndSequencingInput(
+                buying_type="RESERVATION",
+                campaign_objective="ENGAGEMENT",
+                target_audience_size=350_000,
+                frequency_cap_impressions=2,
+                frequency_cap_days=7,
+                actual_frequency=Decimal("3.20"),
+                ad_sequencing_enabled=True,
+                sequence_steps_count=1,
+            ),
+        )
+    )
+    assert r_res.scaling_blocked is True
