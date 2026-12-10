@@ -468,6 +468,105 @@ def test_ch25_web_gemini_review_bug_fixes() -> None:
         for f in budget_edge.findings
     )
 
+    # 4. Adversarial fail-closed probes (25.1–25.4)
+    r_wu_sig = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            new_account_warmup=NewAccountWarmupInput(
+                is_new_ad_account=True,
+                account_age_days=5,
+                daily_budget_usd=Decimal("25.00"),
+                pixel_capi_connected=False,
+                manual_pay_now_executed=True,
+            ),
+        )
+    )
+    assert r_wu_sig.scaling_blocked is True
+
+    r_wu_paid = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            new_account_warmup=NewAccountWarmupInput(
+                is_new_ad_account=True,
+                account_age_days=14,
+                daily_budget_usd=Decimal("50.00"),
+                budget_increase_pct_48_72h=Decimal("20.00"),
+                pixel_capi_connected=True,
+                consecutive_paid_transactions=2,
+            ),
+        )
+    )
+    assert r_wu_paid.scaling_blocked is True
+
+    r_dcc = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            cross_border_tax_billing=CrossBorderTaxBillingInput(
+                country_code="BD",
+                tax_id_registered=True,
+                tax_id_value="0012345670103",
+                using_international_card=False,
+                uses_partner_credit_line=False,
+                ad_account_currency="ARS",
+                card_billing_currency="USD",
+                meta_spend_usd=Decimal("1000.00"),
+                bank_charged_usd=Decimal("1000.00"),
+                invoice_shows_company_and_tax_id=True,
+            ),
+        )
+    )
+    assert r_dcc.scaling_blocked is True
+
+    r_sgtm_key = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            multi_bm_dataset_routing=MultiBmDatasetRoutingInput(
+                multi_account_or_brand_setup=True,
+                separate_pixels_created_per_account=False,
+                partner_asset_assignment_verified=True,
+                partner_permission_level="MANAGE_DATASET",
+                sgtm_conditional_routing_enabled=True,
+                sgtm_lookup_table_key="NONE",
+            ),
+        )
+    )
+    assert r_sgtm_key.scaling_blocked is True
+
+    r_cc_drop = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            multi_bm_dataset_routing=MultiBmDatasetRoutingInput(
+                custom_events_sent=("ConfirmedPurchase",),
+                mapped_custom_conversions=("ConfirmedPurchase",),
+                custom_conversion_status_active=True,
+                adset_dropdown_selectable=False,
+            ),
+        )
+    )
+    assert r_cc_drop.scaling_blocked is True
+
+    r_adv_flag = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            marketing_api_v27_fail_closed=MarketingApiV27FailClosedInput(
+                buc_call_count_pct=Decimal("74.99"),
+                advantage_audience_flag=0,
+            ),
+        )
+    )
+    assert r_adv_flag.scaling_blocked is True
+
+    r_backoff = auditor.run_audit(
+        Chapter25EnterpriseGovernanceInput(
+            ad_account_id="act_315927032853094",
+            marketing_api_v27_fail_closed=MarketingApiV27FailClosedInput(
+                last_api_error_code=None,
+                full_jitter_backoff_enabled=False,
+            ),
+        )
+    )
+    assert r_backoff.scaling_blocked is True
+
     # 4. Case-insensitive campaign_objective & smart_promotion_type
     case_ok = auditor.audit_marketing_api_v27_fail_closed(
         MarketingApiV27FailClosedInput(

@@ -230,3 +230,9 @@
   - **24.6**: Changed `elif` to `if` so `CH24_CLEAN_ROOM_RAW_PII_EXPOSED` never masks `CH24_CLEAN_ROOM_NOT_ENROLLED`; added `CH24_MMM_INSUFFICIENT_HISTORICAL_WEEKS` to `_MMM_CLEAN_ROOM_BLOCK_CODES`.
 - **Live Report**: `docs/ch24_live_audit_report.md`; **Tests**: `tests/integration/test_chapter24_specialized_verticals_enterprise_scaling_auditor.py` -> **9 passed in 0.57s**.
 - **Next Up**: Chapter 25 (Final Boss).
+
+## Chapter 25 (Enterprise Governance, Billing & Marketing API v27.0, 25.1–25.4) — PASSED (50.0/50) — ALL 25 CHAPTERS COMPLETE
+- **Auditor Fixes (`chapter25_enterprise_governance_billing_api_v27_auditor.py`)**:
+  - Added `CH25_WARMUP_SIGNAL_NOT_CONNECTED`, `CH25_WARMUP_INSUFFICIENT_PAID_HISTORY`, `CH25_BILLING_DCC_CURRENCY_MISMATCH`, `CH25_SGTM_ROUTING_MISSING_LOOKUP_KEY`, `CH25_CUSTOM_CONVERSION_NOT_SELECTABLE_IN_ADSET`, `CH25_API_MISSING_ADVANTAGE_AUDIENCE_EXPLICIT`, and `CH25_API_BACKOFF_NOT_CONFIGURED` to `*_BLOCK_CODES`.
+- **Live Report**: `docs/ch25_live_audit_report.md`; **Tests**: `tests/integration/test_chapter25_enterprise_governance_billing_api_v27_auditor.py` -> **7 passed in 0.97s**.
+- **Status**: **Chapters 1–25 COMPLETE** (`docs/ch2_meta_api_dashboard_spec.md` through `docs/ch25_meta_api_dashboard_spec.md` + `SaaS MCP Software` Google Doc).
