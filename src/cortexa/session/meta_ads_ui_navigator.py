@@ -218,8 +218,9 @@ class MetaAdsUiNavigator:
     ) -> dict[str, Any]:
         """Scroll a Playwright locator into view and click a human-offset point inside its box."""
         try:
-            await locator.scroll_into_view_if_needed(timeout=timeout_ms)
-            box = await locator.bounding_box(timeout=timeout_ms)
+            if hasattr(locator, "scroll_into_view_if_needed"):
+                await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+            box = await locator.bounding_box(timeout=timeout_ms) if hasattr(locator, "bounding_box") else None
         except PlaywrightError as exc:
             logger.debug("click_locator bounding_box failed (%s, %s): %s", session_id, label, exc)
             return {"ok": False, "label": label, "error": str(exc)}
@@ -267,8 +268,9 @@ class MetaAdsUiNavigator:
         if campaign_name:
             row_loc = page.get_by_text(campaign_name, exact=False).first
             try:
-                if await row_loc.is_visible(timeout=3000):
-                    await row_loc.hover(timeout=3000)
+                if await row_loc.is_visible():
+                    if hasattr(row_loc, "hover"):
+                        await row_loc.hover()
                     row_selected = True
             except PlaywrightError as exc:
                 logger.debug("campaign_name hover fallback skipped (%s): %s", campaign_name, exc)
@@ -286,14 +288,33 @@ class MetaAdsUiNavigator:
                     """(el) => Boolean(el.checked) || el.getAttribute('aria-checked') === 'true'"""
                 )
                 if not already_checked:
-                    await self.click_locator(session_id, checkbox, label="select_campaign_checkbox")
+                    await self._mgr._async_click(
+                        session_id,
+                        selector=checkbox_sel,
+                        label="select_campaign_checkbox",
+                        timeout_ms=8000,
+                    )
                     await self._wait_dom_settled(page)
 
-        edit_btn = await self._first_visible(
-            page,
-            "div[role='button']:has-text('Edit'), button:has-text('Edit'), a:has-text('Edit')",
+        edit_selectors = (
+            "div[role='button']:has-text('Edit')",
+            "[role='button']:has-text('Edit')",
+            "button:has-text('Edit')",
+            "a:has-text('Edit')",
+            ":text-is('Edit')",
         )
-        if edit_btn is None:
+        clicked_edit = False
+        for sel in edit_selectors:
+            if await self._has_visible(page, sel):
+                await self._mgr._async_click(
+                    session_id,
+                    selector=sel,
+                    label="open_campaign_edit_drawer",
+                    timeout_ms=8000,
+                )
+                clicked_edit = True
+                break
+        if not clicked_edit:
             return {
                 "ok": False,
                 "drawer_open": False,
@@ -301,27 +322,14 @@ class MetaAdsUiNavigator:
                 "error": "edit_button_not_visible",
             }
 
-        click_res = await self.click_locator(session_id, edit_btn, label="open_campaign_edit_drawer")
-        if not click_res.get("ok"):
-            return {
-                "ok": False,
-                "drawer_open": False,
-                "campaign_name": campaign_name,
-                "error": click_res.get("error", "edit_click_failed"),
-            }
-
         deadline = asyncio.get_running_loop().time() + (max(timeout_ms, 1000) / 1000.0)
         hydrated_anchor: str | None = None
 
         while asyncio.get_running_loop().time() < deadline:
             for anchor in anchors:
-                try:
-                    loc = page.get_by_text(anchor, exact=False).first
-                    if await loc.is_visible(timeout=250):
-                        hydrated_anchor = anchor
-                        break
-                except PlaywrightError as exc:
-                    logger.debug("Anchor visibility check retry (%s): %s", anchor, exc)
+                if await self._wait_for_visible_text(page, anchor, timeout_ms=250):
+                    hydrated_anchor = anchor
+                    break
             if hydrated_anchor is not None:
                 break
             await asyncio.sleep(0.25)
@@ -595,8 +603,8 @@ class MetaAdsUiNavigator:
             try:
                 await page.mouse.move(100.0, rail_y)
                 await page.mouse.move(rail_x, rail_y, steps=10)
-            except Exception:
-                pass
+            except PlaywrightError as exc:
+                logger.debug("navigate_left_nav mouse pre-sweep skipped: %s", exc)
 
         await self._mgr._async_hover(
             session_id,
@@ -648,8 +656,8 @@ class MetaAdsUiNavigator:
                 try:
                     await page.mouse.move(100.0, rail_y)
                     await page.mouse.move(rail_x, rail_y, steps=8)
-                except Exception:
-                    pass
+                except PlaywrightError as exc:
+                    logger.debug("navigate_left_nav mouse re-sweep skipped: %s", exc)
             await asyncio.sleep(0.25)
 
         used_all_tools = False
@@ -1572,7 +1580,8 @@ class MetaAdsUiNavigator:
                         await cand.click(timeout=5000)
                         clicked = True
                         break
-                except Exception:
+                except PlaywrightError as exc:
+                    logger.debug("open_create_campaign_modal candidate skipped: %s", exc)
                     continue
 
         if not clicked:
